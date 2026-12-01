@@ -356,6 +356,8 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(idx)
         self.tabs.blockSignals(False)
         v.set_tool(self.tool_state["tool"])
+        self._last_find = None  # the previous tab's matches don't apply here
+        self._update_find_ui()
         return tab
 
     def find_tab(self, path):
@@ -383,7 +385,7 @@ class MainWindow(QMainWindow):
             for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size"):
                 setattr(v, k, self.tool_state[k])
         self._last_find = None
-        self.find_label.setText("  ")
+        self._update_find_ui()
         self._on_model_changed(None)
         self._on_zoom_changed(v.zoom)
 
@@ -490,7 +492,7 @@ class MainWindow(QMainWindow):
                 ocrmod.add_text_layer(doc[i], w)
             tab.model.mark_changed(None)
             self._last_find = None  # earlier "no matches" results are stale now
-            self.find_label.setText("  ")
+            self._update_find_ui()
         done = len(results)
         if error:
             QMessageBox.warning(self, APP_NAME, f"Text recognition stopped.\n\n{error}")
@@ -629,6 +631,11 @@ class MainWindow(QMainWindow):
         self.act_copy = A("&Copy Text", lambda: self.view.copy_selection(), QKeySequence.Copy, "copy")
         self.act_delete_annot = A("Delete Annotation", lambda: self.view.delete_selected_annot(), None, "delete")
         self.act_find = A("&Find...", self.focus_find, QKeySequence.Find, "search")
+        self.act_find_next = A("Find &Next", lambda: self.find_step(1), "F3", "next", "Next match (F3)")
+        self.act_find_prev = A("Find Pre&vious", lambda: self.find_step(-1), "Shift+F3", "prev",
+                               "Previous match (Shift+F3)")
+        self.act_find_next.setEnabled(False)
+        self.act_find_prev.setEnabled(False)
         self.act_signature = A("Change Saved Signature...", lambda: self.get_signature(force=True))
 
         self.act_zoom_in = A("Zoom &In", lambda: self.view.set_zoom(self.view.zoom * 1.2), "Ctrl+=", "zoom_in", "Zoom in (Ctrl +)")
@@ -695,7 +702,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.act_copy, self.act_delete_annot])
         m.addSeparator()
-        m.addActions([self.act_find, self.act_signature])
+        m.addActions([self.act_find, self.act_find_next, self.act_find_prev, self.act_signature])
 
         m = mb.addMenu("&View")
         m.addActions([self.act_zoom_in, self.act_zoom_out, self.act_actual, self.act_fit_width, self.act_fit_page])
@@ -801,9 +808,12 @@ class MainWindow(QMainWindow):
         self.find_edit.setFixedWidth(240)
         self.find_icon = self.find_edit.addAction(icon("search", theme.current["icon_soft"]), QLineEdit.LeadingPosition)
         self.find_edit.returnPressed.connect(self._find_enter)
-        self.find_edit.textChanged.connect(lambda t: (not t) and self.view.search(""))
+        self.find_edit.textChanged.connect(self._find_text_changed)
         tb.addWidget(self.find_edit)
+        tb.addAction(self.act_find_prev)
+        tb.addAction(self.act_find_next)
         self.find_label = QLabel("  ")
+        self.find_label.setMinimumWidth(64)
         tb.addWidget(self.find_label)
         tb.addAction(self.act_theme_toggle)
         self.addToolBar(Qt.TopToolBarArea, tb)
@@ -891,6 +901,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._on_page_changed(self.view.current_page())
         self._update_scan_banner(pages is None)
+        self._update_find_ui()
 
     def _update_actions(self):
         self.act_undo.setEnabled(self.model.can_undo())
@@ -1528,20 +1539,47 @@ class MainWindow(QMainWindow):
         self.find_edit.selectAll()
 
     def _find_enter(self):
+        shift = QApplication.keyboardModifiers() & Qt.ShiftModifier
+        self.find_step(-1 if shift else 1)
+
+    def find_step(self, delta):
+        """Next (+1) / previous (-1) match. Runs the search first if the text is new."""
         text = self.find_edit.text()
-        mods = QApplication.keyboardModifiers()
+        if not text or not self.model.is_open:
+            self.focus_find()
+            return
         if self.view.search_hits and getattr(self, "_last_find", None) == text:
-            self.view.search_step(-1 if mods & Qt.ShiftModifier else 1)
+            self.view.search_step(delta)
         else:
             count = self.view.search(text)
             self._last_find = text
+            if count and delta < 0:
+                self.view.search_step(-1)  # Shift+F3 on a fresh search starts from the previous match
             if not count:
                 hint = ""
-                if self.model.is_open and ocrmod.looks_scanned(self.model.doc):
+                if ocrmod.looks_scanned(self.model.doc):
                     hint = "  This document looks scanned: use Prepare > Recognize Text (OCR) to make it searchable."
                 self.status_msg.setText(f"No matches for “{text}”." + hint)
-        n = len(self.view.search_hits)
-        self.find_label.setText(f"  {self.view.search_index + 1}/{n}  " if n else "  0/0  ")
+        self._update_find_ui()
+
+    def _find_text_changed(self, text):
+        if not text:
+            self.view.search("")
+            self._last_find = None
+        self._update_find_ui()
+
+    def _update_find_ui(self):
+        """Match counter and the enabled state of Next/Previous."""
+        text = self.find_edit.text()
+        current = text and getattr(self, "_last_find", None) == text
+        n = len(self.view.search_hits) if current else 0
+        if current:
+            self.find_label.setText(f"  {self.view.search_index + 1} of {n}  " if n else "  No matches  ")
+        else:
+            self.find_label.setText("  ")
+        can_step = bool(text) and self.model.is_open and (not current or n > 0)
+        self.act_find_next.setEnabled(can_step)
+        self.act_find_prev.setEnabled(can_step)
 
     # ============================================================== updates
     def check_for_updates(self, manual=True):
@@ -1647,7 +1685,8 @@ class MainWindow(QMainWindow):
             "Ctrl+O  Open      Ctrl+S  Save      Ctrl+P  Print      Ctrl+W  Close tab",
             "Ctrl+Tab / Ctrl+Shift+Tab  Next / previous tab      Ctrl+Shift+W  Close all tabs",
             "Middle-click a tab to close it; right-click a tab for Close Other Tabs / Close All Tabs",
-            "Ctrl+Z  Undo      Ctrl+Y  Redo      Ctrl+F  Find (Enter = next, Shift+Enter = previous)",
+            "Ctrl+Z  Undo      Ctrl+Y  Redo      Ctrl+F  Find",
+            "F3 / Enter  Next match      Shift+F3 / Shift+Enter  Previous match",
             "Ctrl + mouse wheel / Ctrl+= / Ctrl+-  Zoom      Ctrl+2  Fit width      Ctrl+0  Fit page",
             "PageUp / PageDown  Previous / next page",
             "V Select   H Hand   T Add Text   E Edit Text   U Highlight   N Note   D Draw   S Sign",

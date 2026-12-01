@@ -41,7 +41,8 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
 
 **Read**
 - Continuous scrolling, zoom (Ctrl + wheel, Fit width / Fit page), page thumbnails
-- Find text (Ctrl+F, Enter / Shift+Enter to step through matches)
+- Find text (Ctrl+F) with Next / Previous buttons and a match counter; F3 / Shift+F3 or Enter / Shift+Enter
+  step through matches
 - Select and copy text, clickable links, password-protected PDFs, printing
 - **Dark mode**: *View → Theme* (System / Light / Dark) or the moon/sun button on the toolbar, plus
   *View → Dark Pages* to show pages with inverted colours for night reading (display only)
@@ -115,6 +116,7 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
 .\.venv\Scripts\python tests\update_apply_test.py <out-dir> # real in-place update of a staged copy
 .\.venv\Scripts\python tests\theme_test.py <out-dir>        # light / dark / system themes, Dark Pages
 .\.venv\Scripts\python tests\ocr_test.py <out-dir>          # OCR text layer, rotations, cancel, undo
+.\.venv\Scripts\python tests\find_test.py <out-dir>         # find next / previous, F3, counter
 ```
 
 ## Project layout
