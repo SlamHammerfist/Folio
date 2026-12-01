@@ -49,7 +49,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         base = f"http://127.0.0.1:{self.server.server_port}"
         v = STATE["version"]
         name = f"Folio-Setup-{v}.exe"
+        if self.path == "/quick/update.json":
+            self._send(json.dumps({"version": v}).encode(), "application/json")
+            return
         if self.path == "/releases/latest":
+            STATE["api_hits"] = STATE.get("api_hits", 0) + 1
             assets = [{"name": name, "size": len(PAYLOAD), "browser_download_url": f"{base}/dl/{name}"}]
             if STATE["with_checksum"]:
                 assets.append({"name": name + ".sha256", "size": 90, "browser_download_url": f"{base}/dl/{name}.sha256"})
@@ -222,19 +226,11 @@ def main():
     QApplication.processEvents()
     check("auto check off -> no check", not shown)
     win.settings.setValue("auto_update", True)
-    win.settings.setValue("last_update_check", time.time())
-    win._auto_update_check()
-    time.sleep(1)
-    QApplication.processEvents()
-    check("checked within the last hour -> no check", not shown)
-
-    # a check two hours ago no longer blocks (it used to wait ~a day)
     D.UpdateDialog.exec = lambda self: fake_exec(self, "later")  # "Remind Me Later" from here on
-    win.settings.setValue("skip_version", "")
-    win.settings.setValue("last_update_check", time.time() - 2 * 3600)
+    win.settings.setValue("last_update_check", time.time())  # checked a moment ago...
     win.settings.setValue("reminded_at", 0)
     win._auto_update_check()
-    check("start-up check runs if the last one was over an hour ago", wait_for(lambda: shown, 10))
+    check("checks on every start, even right after a check", wait_for(lambda: shown, 10))
     check("successful check is recorded", time.time() - float(win.settings.value("last_update_check")) < 30)
     # "Remind Me Later" must not pop up on every start
     shown.clear()
@@ -312,6 +308,30 @@ def main():
     win2._updating = True
     win2.close()
 
+    # quick check: up to date costs no API request; the API is used only when there's an update
+    base = f"http://127.0.0.1:{server.server_port}"
+    os.environ["FOLIO_UPDATE_QUICK_URL"] = base + "/quick/update.json"
+    q = {}
+    qc = U.UpdateChecker()
+    qc.found.connect(lambda i: q.__setitem__("found", i))
+    qc.up_to_date.connect(lambda v: q.__setitem__("none", v))
+    qc.failed.connect(lambda m: q.__setitem__("failed", m))
+    os.environ["FOLIO_FAKE_VERSION"] = "9.9.9"
+    STATE["api_hits"] = 0
+    qc.check()
+    check("up to date via the quick check, with no API request",
+          wait_for(lambda: q) and "none" in q and STATE["api_hits"] == 0, f"{q}, api hits {STATE['api_hits']}")
+    del os.environ["FOLIO_FAKE_VERSION"]
+    q.clear()
+    qc.check()
+    check("newer version -> one API request for the details", wait_for(lambda: q) and "found" in q
+          and STATE["api_hits"] == 1, f"{list(q)}, api hits {STATE['api_hits']}")
+    os.environ["FOLIO_UPDATE_QUICK_URL"] = base + "/quick/missing.json"
+    q.clear()
+    qc.check()
+    check("quick check unavailable -> falls back to the API", wait_for(lambda: q) and "found" in q
+          and STATE["api_hits"] == 2, f"{list(q)}, api hits {STATE['api_hits']}")
+    del os.environ["FOLIO_UPDATE_QUICK_URL"]
     server.shutdown()
     fails = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(fails)}/{len(results)} checks passed")

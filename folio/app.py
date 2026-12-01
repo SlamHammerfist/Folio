@@ -2008,15 +2008,12 @@ class MainWindow(QMainWindow):
             self.status_msg.setText("Checking for updates...")
         self.updater.check()
 
-    UPDATE_MIN_GAP = 3600       # automatic checks: at most once an hour (GitHub limits anonymous requests)
     UPDATE_REMIND_GAP = 12 * 3600  # automatic "update available" window: once per version every 12 hours
 
     def _auto_update_check(self):
-        """Runs at start-up and every few hours while open."""
+        """Runs at every start-up and every few hours while open. Requests are conditional (ETag), so
+        repeated checks don't use up GitHub's allowance for anonymous requests."""
         if not self.settings.value("auto_update", True, bool):
-            return
-        last = float(self.settings.value("last_update_check", 0) or 0)
-        if time.time() - last < self.UPDATE_MIN_GAP:
             return
         self.check_for_updates(manual=False)
 

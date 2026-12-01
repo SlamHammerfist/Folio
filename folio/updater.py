@@ -90,6 +90,25 @@ def _get(url, timeout=15):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+def quick_url():
+    """The latest release's update.json. Served from GitHub's download servers, which (unlike the API)
+    have no limit of 60 requests an hour, so it can be read at every start."""
+    if os.environ.get("FOLIO_UPDATE_QUICK_URL"):
+        return os.environ["FOLIO_UPDATE_QUICK_URL"]
+    if os.environ.get("FOLIO_UPDATE_URL"):
+        return None  # tests that fake the API only
+    return f"https://github.com/{UPDATE_REPO}/releases/latest/download/update.json"
+
+
+def latest_version_quick():
+    """Version of the latest release, or None if it can't be determined this way."""
+    url = quick_url()
+    if not url:
+        return None
+    with _get(url) as r:
+        return (json.loads(r.read().decode("utf-8")).get("version") or "").strip() or None
+
+
 def fetch_latest(url=None):
     """Return UpdateInfo for the latest published release (raises on network/format errors)."""
     with _get(url or api_url()) as r:
@@ -222,6 +241,14 @@ class UpdateChecker(QObject):
     def check(self):
         def work():
             try:
+                # cheap, unlimited check first; the API (rate limited) only when there's something new
+                try:
+                    quick = latest_version_quick()
+                except Exception:
+                    quick = None
+                if quick and not is_newer(quick, current_version()):
+                    self.up_to_date.emit(quick)
+                    return
                 info = fetch_latest()
             except Exception as e:
                 self.failed.emit(_friendly(e))

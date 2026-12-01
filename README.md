@@ -19,9 +19,10 @@ pick **Folio** → tick *Always*.
 
 ## Updates
 
-Folio checks GitHub for a new release each time it starts (at most once an hour) and every 6 hours
-while it's open (turn it off under *Help → Check for Updates Automatically*, or check any time with
-*Help → Check for Updates*). When one is available it shows the
+Folio checks GitHub for a new release every time it starts and every 6 hours while it's open (turn it
+off under *Help → Check for Updates Automatically*, or check any time with *Help → Check for Updates*).
+The check reads the latest release's small `update.json` download, which isn't subject to GitHub's
+limit on anonymous API requests; the API is used only to fetch release notes when there is an update. When one is available it shows the
 release notes and offers **Download and Install**, **Remind Me Later** or **Skip This Version**.
 
 Normal updates are small (a few hundred KB): Folio downloads a patch with only its own code, verifies
