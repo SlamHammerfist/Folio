@@ -670,3 +670,106 @@ class RecoveryDialog(QDialog):
 
     def reject(self):  # closing the window = keep everything checked (safer than losing work)
         self._restore()
+
+
+# -------------------------------------------------------------------------- crop
+class CropDialog(QDialog):
+    """Which pages a drawn crop box applies to."""
+
+    def __init__(self, count, current, selected, size_pt, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Crop Pages")
+        lay = QVBoxLayout(self)
+        w_mm, h_mm = size_pt[0] * 25.4 / 72, size_pt[1] * 25.4 / 72
+        lay.addWidget(QLabel(f"Keep the area you drew ({w_mm:.0f} × {h_mm:.0f} mm). Apply it to:"))
+        self.count, self.current, self.selected = count, current, selected
+        self.r_cur = QRadioButton(f"This page ({current + 1})")
+        self.r_sel = QRadioButton(f"Selected pages ({len(selected)})")
+        self.r_all = QRadioButton(f"All pages ({count})")
+        self.r_odd = QRadioButton("Odd pages (1, 3, 5, …)")
+        self.r_even = QRadioButton("Even pages (2, 4, 6, …)")
+        self.r_sel.setVisible(len(selected) > 1)
+        self.r_cur.setChecked(True)
+        for r in (self.r_cur, self.r_sel, self.r_all, self.r_odd, self.r_even):
+            lay.addWidget(r)
+        lay.addWidget(QLabel("Cropping hides the rest of the page; Remove Crop brings it back."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Crop")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def pages(self):
+        if self.r_sel.isChecked() and self.r_sel.isVisible():
+            return list(self.selected)
+        if self.r_all.isChecked():
+            return list(range(self.count))
+        if self.r_odd.isChecked():
+            return list(range(0, self.count, 2))
+        if self.r_even.isChecked():
+            return list(range(1, self.count, 2))
+        return [self.current]
+
+
+# ------------------------------------------------------------------------ export
+class ExportImagesDialog(QDialog):
+    def __init__(self, count, current, base_name, folder, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Export Pages as Images")
+        self.count, self.current = count, current
+        form = QFormLayout(self)
+        self.pages_box = QComboBox()
+        self.pages_box.addItems([f"All pages ({count})", f"Current page ({current + 1})", "Pages:"])
+        self.range = QLineEdit(f"1-{count}")
+        self.range.textEdited.connect(lambda: self.pages_box.setCurrentIndex(2))
+        self.fmt = QComboBox()
+        self.fmt.addItems(["PNG (best quality)", "JPEG (smaller files)"])
+        self.dpi = QSpinBox()
+        self.dpi.setRange(36, 600)
+        self.dpi.setValue(150)
+        self.dpi.setSuffix(" dpi")
+        self.folder = QLineEdit(folder)
+        b = QPushButton("Browse...")
+        b.clicked.connect(self._browse)
+        row = QHBoxLayout()
+        row.addWidget(self.folder)
+        row.addWidget(b)
+        self.prefix = QLineEdit(base_name)
+        form.addRow("Pages:", self.pages_box)
+        form.addRow("", self.range)
+        form.addRow("Format:", self.fmt)
+        form.addRow("Resolution:", self.dpi)
+        form.addRow("Save to:", row)
+        form.addRow("File names:", self.prefix)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Export")
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+        self.selected_pages = []
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Save images to", self.folder.text())
+        if d:
+            self.folder.setText(d)
+
+    @property
+    def ext(self):
+        return "jpg" if self.fmt.currentIndex() == 1 else "png"
+
+    def _ok(self):
+        if not os.path.isdir(self.folder.text()):
+            QMessageBox.information(self, self.windowTitle(), "Choose a folder to save the images in.")
+            return
+        idx = self.pages_box.currentIndex()
+        try:
+            if idx == 0:
+                self.selected_pages = list(range(self.count))
+            elif idx == 1:
+                self.selected_pages = [self.current]
+            else:
+                self.selected_pages = [p for g in parse_ranges(self.range.text(), self.count) for p in g]
+        except ValueError as e:
+            QMessageBox.warning(self, self.windowTitle(), str(e))
+            return
+        self.accept()

@@ -68,12 +68,18 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
 - Freehand drawing, boxes, ellipses, lines, arrows (colour + width in the toolbar)
 - Images and a saved **signature** (draw, type or load an image once, reuse it)
 - **Whiteout** and **Redact** (both truly remove the text underneath)
+- **Stamps** (Approved, Draft, Confidential, Received with date, ...) and quick **marks** (✓ ✗ ● date)
+- **Comments** sidebar tab listing every annotation; click to jump, right-click to recolour or delete
 - Select an annotation to move it, Delete to remove it, right-click to recolour
 - Unlimited-ish undo/redo (Ctrl+Z / Ctrl+Y)
 
 **Prepare**
 - Pages: rotate, delete, insert blank, insert from other PDFs/images, drag thumbnails to reorder
 - Extract pages, split a document (every N pages or by ranges), combine files (PDFs + images)
+- **Crop** pages (drag a box; apply to this/selected/all/odd/even pages), **Trim White Margins**,
+  Remove Crop
+- **Copy / Move pages** into another open document
+- **Export** pages as PNG/JPEG images, or the document's text as .txt
 - Fill forms (click a field), and *prepare* forms by adding text fields and checkboxes
 - Page numbers, watermarks, flatten annotations/forms, edit document properties
 - Password protection (AES-256), remove a password, reduce file size
@@ -131,6 +137,7 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
 .\.venv\Scripts\python tests\patch_test.py <out-dir>        # slim patch updates (needs a fresh build)
 .\.venv\Scripts\python tests\basics_test.py <out-dir>       # bookmarks, remembered place/tabs, crash recovery
 .\.venv\Scripts\python tests\comfort_test.py <out-dir>      # page layouts, full screen, search options/results
+.\.venv\Scripts\python tests\prepare_test.py <out-dir>      # comments, stamps/marks, crop, export, copy/move pages
 ```
 
 ## Project layout
@@ -147,6 +154,7 @@ folio/theme.py          light / dark colour sets and palette
 folio/ocr.py            OCR: recognise scanned pages, write the invisible text layer
 folio/bookmarks.py      Bookmarks panel (PDF outline)
 folio/searchpanel.py    Search results panel
+folio/comments.py       Comments panel
 folio/session.py        error log, unexpected-exit detection, recovery copies
 tessdata/               Tesseract English language data (Apache-2.0)
 folio/icons.py          icons (Windows Segoe Fluent icon font)

@@ -54,6 +54,9 @@ GLYPHS = {
     "flatten": 0xE81E,
     "moon": 0xE708,
     "options": 0xE713,
+    "crop": 0xE7A8,
+    "stamp": 0xEB95,
+    "mark": 0xE73E,
     "fullscreen": 0xE740,
     "sun": 0xE706,
 }

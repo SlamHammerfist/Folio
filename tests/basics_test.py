@@ -62,8 +62,8 @@ def main():
     win.open_path(book)
     QApplication.processEvents()
     bm = win.bookmarks
-    check("sidebar has Pages, Bookmarks and Search tabs", [win.side.tabText(i) for i in range(win.side.count())]
-          == ["Pages", "Bookmarks", "Search"])
+    check("sidebar has Pages, Bookmarks, Search and Comments tabs", [win.side.tabText(i) for i in range(win.side.count())]
+          == ["Pages", "Bookmarks", "Search", "Comments"])
     check("outline shown as a tree", tree_titles(bm) == [(1, "Introduction"), (1, "Part One"), (2, "Chapter 1"),
                                                          (3, "Section 1.1"), (2, "Chapter 2"), (1, "Part Two"),
                                                          (2, "Chapter 3"), (1, "Index")], str(tree_titles(bm)))

@@ -40,7 +40,64 @@ TOOL_HINTS = {
     "redact": "Redact: drag over content to permanently black it out (text underneath is removed).",
     "field_text": "Text Field: drag a box to add a fillable text field.",
     "field_check": "Checkbox: click or drag to add a fillable checkbox.",
+    "crop": "Crop: drag a box around what to keep, then choose which pages to crop.",
+    "stamp": "Stamp: click to place the stamp (choose which one from the arrow next to the tool).",
+    "mark": "Mark: click to place a check mark, cross, dot or today's date (choose from the arrow).",
 }
+
+STAMPS = {  # label -> ink colour. Folio draws stamps itself so they read upright on rotated pages too.
+    "Approved": "#15803d", "Not Approved": "#b91c1c", "Draft": "#b91c1c", "Final": "#1d4ed8",
+    "Confidential": "#b91c1c", "For Comment": "#1d4ed8", "Expired": "#b45309", "Top Secret": "#b91c1c",
+    "Received (date)": "#1d4ed8",
+}
+
+
+def stamp_png(label, rotation=0):
+    """Stamp artwork (rounded border + bold lettering) as PNG bytes, turned to suit the page rotation."""
+    import time
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF
+    from PySide6.QtGui import QFont, QFontMetricsF, QPen, QTransform
+    lines = ["RECEIVED", time.strftime("%d %b %Y").lstrip("0")] if label.startswith("Received") else [label.upper()]
+    w, h = 900, (275 if len(lines) == 1 else 300)
+    img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.TextAntialiasing)
+    ink = QColor(STAMPS.get(label, "#b91c1c"))
+    p.setPen(QPen(ink, 16))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(12, 12, w - 24, h - 24), 34, 34)
+    f = QFont("Arial")
+    f.setBold(True)
+    if len(lines) == 1:
+        f.setPixelSize(150)
+        fm = QFontMetricsF(f)
+        if fm.horizontalAdvance(lines[0]) > w - 120:
+            f.setPixelSize(int(150 * (w - 120) / fm.horizontalAdvance(lines[0])))
+        p.setFont(f)
+        p.setPen(ink)
+        p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, lines[0])
+    else:
+        f.setPixelSize(120)
+        p.setFont(f)
+        p.setPen(ink)
+        p.drawText(QRectF(0, 30, w, 150), Qt.AlignCenter, lines[0])
+        f.setPixelSize(80)
+        f.setBold(False)
+        p.setFont(f)
+        p.drawText(QRectF(0, 165, w, 100), Qt.AlignCenter, lines[1])
+    p.end()
+    if rotation:
+        img = img.transformed(QTransform().rotate(-rotation))
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(ba)
+
+
+MARKS = {"check": ("4", "ZaDb"), "cross": ("8", "ZaDb"), "dot": ("l", "ZaDb"), "date": (None, "helv")}
 
 MARKUP_TYPES = {
     fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_UNDERLINE,
@@ -215,6 +272,7 @@ class DocumentView(QScrollArea):
     status = Signal(str)
     tool_changed = Signal(str)
     selection_changed = Signal()
+    crop_requested = Signal(int, object)  # page, crop box in display coordinates
 
     def __init__(self, model, parent=None):
         super().__init__(parent)
@@ -227,6 +285,8 @@ class DocumentView(QScrollArea):
         self.stroke_width = 2.0
         self.font_size = 12.0
         self.signature_provider = None  # callable -> path or None
+        self.stamp_kind = "Approved"
+        self.mark_kind = "check"
 
         self.infos = []        # per page: (w, h, rot_mat, derot_mat, rotation)
         self.widgets = []
@@ -882,7 +942,11 @@ class DocumentView(QScrollArea):
             return
 
         # rectangle-ish tools
-        if mode in ("rect", "ellipse", "whiteout", "redact", "field_text") and not moved:
+        if mode in ("rect", "ellipse", "whiteout", "redact", "field_text", "crop") and not moved:
+            return
+        if mode == "crop":
+            if rect_d.width >= 20 and rect_d.height >= 20:
+                self.crop_requested.emit(i, fitz.Rect(rect_d))
             return
         if mode in ("line", "arrow", "ink") and not moved:
             return
@@ -927,6 +991,10 @@ class DocumentView(QScrollArea):
                 rect_d = fitz.Rect(d.x, d.y, d.x + wpt, d.y + wpt * aspect)
                 rect_u = (rect_d * derot).normalize()
             page.insert_image(rect_u, filename=path, keep_proportion=True, rotate=rot, overlay=True)
+        elif mode == "stamp":
+            self._place_stamp(page, d, rect_d if moved and rect_d.width >= 20 else None, derot, rot)
+        elif mode == "mark":
+            self._place_mark(page, d, rect_d if moved and rect_d.width >= 6 else None, derot, rot)
         elif mode in ("field_text", "field_check"):
             if mode == "field_check" and (not moved or rect_d.width < 6):
                 rect_d = fitz.Rect(d.x, d.y, d.x + 14, d.y + 14)
@@ -958,6 +1026,35 @@ class DocumentView(QScrollArea):
             self.model.mark_changed({i})
         else:
             self.model.discard_checkpoint()
+
+    def _place_stamp(self, page, d, rect_d, derot, rot):
+        kind = self.stamp_kind if self.stamp_kind in STAMPS else "Approved"
+        if rect_d is None:
+            w, h = (170, 52) if not kind.startswith("Received") else (180, 60)
+            rect_d = fitz.Rect(d.x, d.y, d.x + w, d.y + h)
+        rect_u = (rect_d * derot).normalize()
+        a = page.add_stamp_annot(rect_u, stamp=stamp_png(kind, rot))
+        a.set_info(content=kind.replace(" (date)", "") if not kind.startswith("Received")
+                   else "Received " + __import__("time").strftime("%d %b %Y").lstrip("0"), subject="Stamp")
+        a.update()
+
+    def _place_mark(self, page, d, rect_d, derot, rot):
+        char, font = MARKS.get(self.mark_kind, MARKS["check"])
+        size = self.font_size * 1.5
+        color = rgb(self.pen_color)
+        if char is None:  # today's date
+            import time
+            char = time.strftime("%d %b %Y").lstrip("0")
+            size = self.font_size
+            color = rgb(self.text_color)
+        if rect_d is None:
+            width = fitz.get_text_length(char, "zadb" if font == "ZaDb" else "helv", size) + size * 0.6
+            rect_d = fitz.Rect(d.x - size * 0.3, d.y - size * 0.6, d.x - size * 0.3 + width, d.y + size * 0.8)
+        else:
+            size = max(6, rect_d.height * 0.7)
+        rect_u = (rect_d * derot).normalize()
+        a = page.add_freetext_annot(rect_u, char, fontsize=size, fontname=font, text_color=color, rotate=rot)
+        a.update()
 
     def _pick_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose an image", "",
@@ -1603,7 +1700,7 @@ class DocumentView(QScrollArea):
             p.setPen(QPen(self.pen_color, self.stroke_width * z, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.setBrush(Qt.NoBrush)
             p.drawPath(path)
-        elif mode in ("rect", "image", "signature", "field_text", "field_check"):
+        elif mode in ("rect", "image", "signature", "field_text", "field_check", "crop", "stamp", "mark"):
             p.setPen(QPen(self.pen_color if mode == "rect" else QColor("#2563eb"), max(1, self.stroke_width * z),
                           Qt.SolidLine if mode == "rect" else Qt.DashLine))
             p.setBrush(Qt.NoBrush)

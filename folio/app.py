@@ -24,6 +24,8 @@ from . import ocr as ocrmod
 from . import session
 from .bookmarks import BookmarkPanel
 from .searchpanel import SearchPanel
+from .comments import CommentsPanel
+from .viewer import STAMPS
 from . import theme
 from .document import Document
 from .icons import app_icon, icon
@@ -54,12 +56,16 @@ TOOLS = [
     None,
     ("image", "Image", "Place an image", None),
     ("signature", "Sign", "Place your signature", "S"),
+    ("stamp", "Stamp", "Place a stamp (Approved, Draft, ...): use the arrow to choose", None),
+    ("mark", "Mark", "Place a check mark, cross, dot or today's date: use the arrow to choose", None),
     None,
     ("whiteout", "Whiteout", "Cover content with white (removes text underneath)", None),
     ("redact", "Redact", "Permanently black out content", None),
     None,
     ("field_text", "Text Field", "Prepare form: add a fillable text field", None),
     ("field_check", "Checkbox", "Prepare form: add a fillable checkbox", None),
+    None,
+    ("crop", "Crop", "Crop pages: drag a box around what to keep", None),
 ]
 
 
@@ -252,6 +258,7 @@ class MainWindow(QMainWindow):
                            "highlight_color": QColor(self._empty.view.highlight_color),
                            "text_color": QColor(self._empty.view.text_color),
                            "stroke_width": self._empty.view.stroke_width,
+                           "stamp_kind": "Approved", "mark_kind": "check",
                            "font_size": self._empty.view.font_size}
         self.setWindowIcon(app_icon())
         self.resize(1360, 900)
@@ -291,7 +298,10 @@ class MainWindow(QMainWindow):
         self.side.addTab(self.thumbs, "Pages")
         self.side.addTab(self.bookmarks, "Bookmarks")
         self.search_panel = SearchPanel(self)
+        self.comments = CommentsPanel(self)
         self.side.addTab(self.search_panel, "Search")
+        self.side.addTab(self.comments, "Comments")
+        self.side.setStyleSheet("QTabBar::tab { padding: 4px 7px; }")  # four tabs fit the sidebar
         self.dock = QDockWidget("Navigation", self)
         self.dock.setObjectName("pagesDock")
         self.dock.setWidget(self.side)
@@ -328,6 +338,7 @@ class MainWindow(QMainWindow):
         geo = self.settings.value("geometry")
         if geo:
             self.restoreGeometry(geo)
+        self.resizeDocks([self.dock], [max(self.dock.width(), 300)], Qt.Horizontal)
         self._on_model_changed(None)
         self.set_tool("select")
 
@@ -376,7 +387,7 @@ class MainWindow(QMainWindow):
         v = tab.view
         v.set_canvas_color(theme.current["canvas"])
         v.set_dark_pages(self.dark_pages)
-        for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size"):
+        for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size", "stamp_kind", "mark_kind"):
             setattr(v, k, self.tool_state[k])
         tab.model.changed.connect(lambda pages, t=tab: self._on_tab_model_changed(t, pages))
         v.page_changed.connect(lambda i, t=tab: self._is_current(t) and self._on_page_changed(i))
@@ -384,6 +395,7 @@ class MainWindow(QMainWindow):
         v.status.connect(lambda m, t=tab: self._is_current(t) and self.status_msg.setText(m))
         v.tool_changed.connect(lambda k, t=tab: self._is_current(t) and self._on_tool_changed(k))
         v.selection_changed.connect(lambda t=tab: self._is_current(t) and self._update_actions())
+        v.crop_requested.connect(lambda i, r, t=tab: self._is_current(t) and self._crop_from_box(i, r))
         self.tab_list.append(tab)
         self.tabs.blockSignals(True)
         idx = self.tabs.addTab(v, icon("page"), "Untitled")
@@ -423,7 +435,7 @@ class MainWindow(QMainWindow):
         v = self.view
         if v is not self._empty.view:
             v.set_tool(self.tool_state["tool"])
-            for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size"):
+            for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size", "stamp_kind", "mark_kind"):
                 setattr(v, k, self.tool_state[k])
         self._last_find = None
         self.search_panel.clear()
@@ -637,6 +649,7 @@ class MainWindow(QMainWindow):
         self.thumbs.restyle()
         self.bookmarks.restyle()
         self.search_panel.restyle()
+        self.comments.restyle()
         self.scan_banner.restyle()
         self._paint_color_btn()
         for i in range(self.thumbs.count()):
@@ -773,6 +786,11 @@ class MainWindow(QMainWindow):
         self.act_extract = A("Extract Pages...", self.extract_pages, None, "extract", "Save chosen pages as a new PDF")
         self.act_split = A("Split Document...", self.split_doc, None, "split", "Split into several PDFs")
 
+        self.act_trim = A("Trim White Margins", self.trim_margins, None, "crop",
+                          "Crop away blank margins around the content")
+        self.act_uncrop = A("Remove Crop", self.remove_crop, None, None, "Show the whole page again")
+        self.act_export_images = A("Pages as &Images...", self.export_images, None, "image")
+        self.act_export_text = A("&Text...", self.export_text, None, "text")
         self.act_combine = A("Combine Files...", self.combine_files, None, "merge", "Combine PDFs and images into one PDF")
         self.act_numbers = A("Add Page Numbers...", self.add_page_numbers, None, "numbers")
         self.act_watermark = A("Add Watermark...", self.add_watermark, None, "watermark")
@@ -799,7 +817,8 @@ class MainWindow(QMainWindow):
             self.act_actual, self.act_fit_width, self.act_fit_page, self.act_prev, self.act_next,
             self.act_rotate_left, self.act_rotate_right, self.act_delete_pages, self.act_insert_blank,
             self.act_insert_file, self.act_extract, self.act_split, self.act_numbers, self.act_watermark,
-            self.act_flatten, self.act_ocr, *self.tool_actions.values(),
+            self.act_flatten, self.act_ocr, self.act_trim, self.act_uncrop, self.act_export_images,
+            self.act_export_text, *self.tool_actions.values(),
         ]
 
     def _build_menus(self):
@@ -812,6 +831,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.act_protect, self.act_unprotect, self.act_optimize, self.act_props])
         m.addSeparator()
+        em = m.addMenu("&Export")
+        em.addAction(self.act_export_images)
+        em.addAction(self.act_export_text)
         m.addActions([self.act_print])
         m.addSeparator()
         m.addActions([self.act_close, self.act_close_all, self.act_exit])
@@ -871,6 +893,14 @@ class MainWindow(QMainWindow):
         m.addActions([self.act_insert_blank, self.act_insert_file, self.act_delete_pages])
         m.addSeparator()
         m.addActions([self.act_extract, self.act_split])
+        m.addSeparator()
+        m.addAction(self.tool_actions["crop"])
+        m.addActions([self.act_trim, self.act_uncrop])
+        m.addSeparator()
+        self.copy_to_menu = m.addMenu("Copy Pages To")
+        self.move_to_menu = m.addMenu("Move Pages To")
+        self.copy_to_menu.aboutToShow.connect(lambda: self._fill_tab_menu(self.copy_to_menu, move=False))
+        self.move_to_menu.aboutToShow.connect(lambda: self._fill_tab_menu(self.move_to_menu, move=True))
 
         m = mb.addMenu("P&repare")
         m.addActions([self.act_combine])
@@ -1014,6 +1044,9 @@ class MainWindow(QMainWindow):
             pl.addWidget(w)
         tt.addWidget(prop)
         self.addToolBar(Qt.TopToolBarArea, tt)
+        self._add_kind_menu(tt, "stamp", [(k, k) for k in STAMPS], "stamp_kind")
+        self._add_kind_menu(tt, "mark", [("check", "✓  Check mark"), ("cross", "✗  Cross"), ("dot", "●  Dot"),
+                                         ("date", "Today's date")], "mark_kind")
         self.tools_tb = tt
 
         self._apply_styles()
@@ -1055,6 +1088,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._on_page_changed(self.view.current_page())
         self._update_scan_banner(pages is None)
+        self.comments.invalidate()
         self._update_find_ui()
 
     def _update_actions(self):
@@ -1101,8 +1135,8 @@ class MainWindow(QMainWindow):
             a.setChecked(True)
         self.width_spin.setVisible(tool in ("ink", "rect", "ellipse", "line", "arrow"))
         self.width_label.setVisible(self.width_spin.isVisible())
-        self.size_spin.setVisible(tool == "text")
-        self.size_label.setVisible(tool == "text")
+        self.size_spin.setVisible(tool in ("text", "mark"))
+        self.size_label.setVisible(tool in ("text", "mark"))
         self._paint_color_btn()
 
     def _color_target(self):
@@ -1207,7 +1241,214 @@ class MainWindow(QMainWindow):
         m.addActions([self.act_insert_blank, self.act_insert_file])
         m.addSeparator()
         m.addActions([self.act_extract, self.act_delete_pages])
+        m.addSeparator()
+        m.addActions([self.act_trim, self.act_uncrop])
+        if len(self.tab_list) > 1:
+            m.addSeparator()
+            cm = m.addMenu("Copy Pages To")
+            self._fill_tab_menu(cm, move=False)
+            mm = m.addMenu("Move Pages To")
+            self._fill_tab_menu(mm, move=True)
         m.exec(self.thumbs.mapToGlobal(pos))
+
+    def _add_kind_menu(self, toolbar, tool, kinds, prop):
+        """Arrow menu on a tool button to choose which stamp / mark it places."""
+        btn = toolbar.widgetForAction(self.tool_actions[tool])
+        if btn is None:
+            return
+        menu = QMenu(btn)
+        group = QActionGroup(menu)
+        for key, label in kinds:
+            a = menu.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(key == self.tool_state[prop])
+            group.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: (self._set_tool_prop(prop, k), self.set_tool(tool),
+                                                         self.tool_actions[tool].setChecked(True)))
+        btn.setMenu(menu)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+
+    def _fill_tab_menu(self, menu, move):
+        menu.clear()
+        others = [t for t in self.tab_list if t is not self.current_tab]
+        if not others:
+            a = menu.addAction("(open another PDF first)")
+            a.setEnabled(False)
+        for t in others:
+            menu.addAction(t.model.title, lambda t=t: self.copy_pages_to(t, move))
+
+    def copy_pages_to(self, target, move=False):
+        """Copy (or move) the selected pages into another open document, after its current page."""
+        src = self.current_tab
+        pages = self.selected_pages()
+        if target is src or target not in self.tab_list:
+            return
+        if move and len(pages) >= len(src.model):
+            QMessageBox.information(self, APP_NAME, "A PDF needs at least one page, so not every page can be moved. "
+                                                    "Use Copy Pages To instead.")
+            return
+        at = target.view.current_page() + 1 if target.model.is_open and len(target.model) else 0
+        target.model.checkpoint()
+        for k, p in enumerate(pages):
+            target.model.doc.insert_pdf(src.model.doc, from_page=p, to_page=p, start_at=at + k)
+        target.model.mark_changed(None)
+        if move:
+            src.model.checkpoint()
+            src.model.doc.delete_pages(pages)
+            src.model.mark_changed(None)
+        n = len(pages)
+        self.status_msg.setText(f"{'Moved' if move else 'Copied'} {n} page{'s' if n != 1 else ''} to "
+                                f"{target.model.title} (after page {at}).")
+
+    # ------------------------------------------------------------------ crop
+    def _crop_from_box(self, i, rect_d):
+        d = dlg.CropDialog(len(self.model), i, self.selected_pages(), (rect_d.width, rect_d.height), self)
+        if not d.exec():
+            return
+        doc = self.model.doc
+        keep = (rect_d * self.view.infos[i][3]).normalize()  # in page (unrotated) coordinates
+        self.model.checkpoint()
+        done = 0
+        for p in d.pages():
+            page = doc[p]
+            cb = page.cropbox
+            box = fitz.Rect(keep.x0 + cb.x0, keep.y0 + cb.y0, keep.x1 + cb.x0, keep.y1 + cb.y0) & page.mediabox
+            if box.width >= 10 and box.height >= 10:
+                page.set_cropbox(box)
+                done += 1
+        if done:
+            self.model.mark_changed(None)
+            self.status_msg.setText(f"Cropped {done} page{'s' if done != 1 else ''}. Pages > Remove Crop undoes it.")
+        else:
+            self.model.discard_checkpoint()
+        self.set_tool("select")
+
+    def _page_scope(self, title):
+        """Selected pages if several are selected, else ask: this page or all pages."""
+        sel = self.selected_pages()
+        if len(sel) > 1:
+            return sel
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(f"{title}:")
+        b_all = box.addButton("All Pages", QMessageBox.AcceptRole)
+        b_one = box.addButton(f"This Page ({sel[0] + 1})", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is b_all:
+            return list(range(len(self.model)))
+        if box.clickedButton() is b_one:
+            return sel
+        return []
+
+    @staticmethod
+    def content_box(page):
+        """Union of everything painted on the page (ignoring full-page backgrounds), in page coordinates."""
+        area = page.rect.width * page.rect.height
+        box = None
+        try:
+            items = page.get_bboxlog()
+        except Exception:
+            items = []
+        for _kind, r in items:
+            r = fitz.Rect(r) & page.cropbox.__class__(0, 0, page.cropbox.width, page.cropbox.height)
+            if r.is_empty or r.width * r.height > 0.95 * area:
+                continue
+            box = r if box is None else box | r
+        return box
+
+    def trim_margins(self, pages=None, pad=8):
+        pages = pages if pages is not None else self._page_scope("Trim white margins")
+        if not pages:
+            return
+        doc = self.model.doc
+        self.model.checkpoint()
+        done = 0
+        for p in pages:
+            page = doc[p]
+            box = self.content_box(page)
+            if box is None:
+                continue
+            cb = page.cropbox
+            new = fitz.Rect(box.x0 - pad + cb.x0, box.y0 - pad + cb.y0, box.x1 + pad + cb.x0, box.y1 + pad + cb.y0)
+            new &= page.mediabox
+            if new.width >= 20 and new.height >= 20 and (abs(new.width - cb.width) > 1 or abs(new.height - cb.height) > 1):
+                page.set_cropbox(new)
+                done += 1
+        if done:
+            self.model.mark_changed(None)
+            self.status_msg.setText(f"Trimmed margins on {done} page{'s' if done != 1 else ''}.")
+        else:
+            self.model.discard_checkpoint()
+            self.status_msg.setText("No blank margins to trim.")
+
+    def remove_crop(self, pages=None):
+        pages = pages if pages is not None else self._page_scope("Remove crop")
+        if not pages:
+            return
+        doc = self.model.doc
+        todo = [p for p in pages if doc[p].cropbox != doc[p].mediabox]
+        if not todo:
+            self.status_msg.setText("Those pages aren't cropped.")
+            return
+        self.model.checkpoint()
+        for p in todo:
+            doc[p].set_cropbox(doc[p].mediabox)
+        self.model.mark_changed(None)
+        self.status_msg.setText(f"Removed the crop from {len(todo)} page{'s' if len(todo) != 1 else ''}.")
+
+    # ---------------------------------------------------------------- export
+    def export_images(self):
+        base = os.path.splitext(self.model.title)[0]
+        folder = os.path.dirname(self.model.path) if self.model.path else self._last_dir()
+        d = dlg.ExportImagesDialog(len(self.model), self.view.current_page(), base, folder, self)
+        if not d.exec():
+            return
+        from PySide6.QtWidgets import QProgressDialog
+        pages, ext, dpi = d.selected_pages, d.ext, d.dpi.value()
+        width = len(str(len(self.model)))
+        pd = QProgressDialog("Exporting pages...", "Cancel", 0, len(pages), self)
+        pd.setWindowModality(Qt.WindowModal)
+        pd.setMinimumDuration(300)
+        written = []
+        try:
+            for k, p in enumerate(pages):
+                if pd.wasCanceled():
+                    break
+                pd.setValue(k)
+                QApplication.processEvents()
+                pix = self.model.doc[p].get_pixmap(dpi=dpi, annots=True, alpha=False)
+                path = os.path.join(d.folder.text(), f"{d.prefix.text() or base}-{str(p + 1).zfill(width)}.{ext}")
+                if ext == "jpg":
+                    pix.save(path, jpg_quality=90)
+                else:
+                    pix.save(path)
+                written.append(path)
+        except Exception as e:
+            QMessageBox.critical(self, APP_NAME, f"Export failed:\n{e}")
+        finally:
+            pd.close()
+        if written:
+            self.status_msg.setText(f"Exported {len(written)} image(s) to {d.folder.text()}")
+
+    def export_text(self):
+        base = os.path.splitext(self.model.title)[0]
+        start = os.path.join(os.path.dirname(self.model.path) if self.model.path else self._last_dir(), base + ".txt")
+        path, _ = QFileDialog.getSaveFileName(self, "Export Text", start, "Text files (*.txt)")
+        if not path:
+            return
+        if not path.lower().endswith(".txt"):
+            path += ".txt"
+        parts = []
+        for i, page in enumerate(self.model.doc):
+            parts.append(f"===== Page {i + 1} =====\n{page.get_text('text').replace(chr(0xa0), ' ').rstrip()}\n")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(parts))
+        except OSError as e:
+            QMessageBox.critical(self, APP_NAME, f"Couldn't save the text:\n{e}")
+            return
+        self.status_msg.setText(f"Saved the text of {len(parts)} page(s) to {path}")
 
     def selected_pages(self):
         rows = sorted(self.thumbs.row(it) for it in self.thumbs.selectedItems())
