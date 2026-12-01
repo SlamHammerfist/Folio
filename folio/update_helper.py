@@ -76,6 +76,24 @@ def apply(zip_path, expected_sha, root, version):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with z.open(info) as src, open(dest, "wb") as out:
                 shutil.copyfileobj(src, out)
+        # Patch packages leave out large unchanged files and list them (with SHA-256) in keep.json;
+        # take those from the current installation, checking each one.
+        keep = {}
+        if "keep.json" in z.namelist():
+            import json
+            keep = json.loads(z.read("keep.json").decode("utf-8"))
+    for rel, expected in keep.items():
+        parts = rel.replace("\\", "/").split("/")
+        if ".." in parts or not parts[0]:
+            continue
+        src = os.path.join(app, *parts)
+        dst = os.path.join(new, *parts)
+        if not os.path.exists(src) or sha256_file(src) != expected.lower():
+            shutil.rmtree(new, ignore_errors=True)
+            raise RuntimeError(f"The update needs {rel} from the current installation, but it's missing or "
+                               "different, so nothing was changed. Install the full update from the release page.")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
     if not os.path.exists(os.path.join(new, "folio_main.py")):
         shutil.rmtree(new, ignore_errors=True)
         raise RuntimeError("The update package is incomplete, so nothing was changed.")

@@ -1,7 +1,9 @@
 """Check GitHub Releases for a newer Folio and install it.
 
 A release carries:
-    Folio-Update-<version>.zip         Folio's own code (the normal, in-place update)
+    Folio-Patch-<version>.zip          Folio's code without large unchanged files (smallest update)
+    update2.json                       {"format": 2, "version", "runtime", "zip", "sha256", "keep": {file: sha256}}
+    Folio-Update-<version>.zip         Folio's whole app folder (in-place update for older Folio versions)
     update.json                        {"version", "runtime", "zip", "sha256"} for that package
     Folio-Setup-<version>.exe          the full installer (new installs, or a changed runtime)
     Folio-Setup-<version>.exe.sha256   its SHA-256 checksum ("<hex>  <filename>")
@@ -69,7 +71,9 @@ def is_newer(latest, current):
 
 class UpdateInfo:
     def __init__(self, version, notes, page_url, asset_name, asset_url, asset_size, checksum_url,
-                 manifest_url=None, zip_url=None):
+                 manifest_url=None, zip_url=None, manifest2_url=None, patch_url=None):
+        self.manifest2_url = manifest2_url
+        self.patch_url = patch_url
         self.manifest_url = manifest_url
         self.zip_url = zip_url
         self.version = version
@@ -98,6 +102,8 @@ def fetch_latest(url=None):
         chk = next((a for a in assets if a.get("name") == exe["name"] + ".sha256"), None)
     manifest = next((a for a in assets if a.get("name") == "update.json"), None)
     package = next((a for a in assets if re.fullmatch(r"Folio-Update-.*\.zip", a.get("name", ""))), None)
+    manifest2 = next((a for a in assets if a.get("name") == "update2.json"), None)
+    patch = next((a for a in assets if re.fullmatch(r"Folio-Patch-.*\.zip", a.get("name", ""))), None)
     return UpdateInfo(
         version=tag.lstrip("vV"),
         notes=data.get("body") or "",
@@ -108,6 +114,8 @@ def fetch_latest(url=None):
         checksum_url=chk["browser_download_url"] if chk else None,
         manifest_url=manifest["browser_download_url"] if manifest else None,
         zip_url=package["browser_download_url"] if package else None,
+        manifest2_url=manifest2["browser_download_url"] if manifest2 else None,
+        patch_url=patch["browser_download_url"] if patch else None,
     )
 
 
@@ -260,8 +268,21 @@ class UpdateChecker(QObject):
         threading.Thread(target=work, daemon=True).start()
 
     @staticmethod
-    def _package_plan(info):
-        """(zip_url, sha256) if the release has an in-place package for this exact runtime."""
+    def _package_plan(info, root=None):
+        """(zip_url, sha256) for the smallest in-place package that fits this installation:
+        the patch when every file it relies on is present here unchanged, else the full package."""
+        root = root or install_root()
+        if info.manifest2_url and info.patch_url and root:
+            try:
+                with _get(info.manifest2_url) as r:
+                    m = json.loads(r.read().decode("utf-8"))
+                keep = m.get("keep") or {}
+                if (m.get("format") == 2 and m.get("runtime") == local_runtime_id()
+                        and re.fullmatch(r"[0-9a-fA-F]{64}", m.get("sha256", ""))
+                        and all(_local_matches(root, rel, h) for rel, h in keep.items())):
+                    return info.patch_url, m["sha256"].lower()
+            except Exception:
+                pass  # fall back to the full package
         if not (info.manifest_url and info.zip_url):
             return None
         with _get(info.manifest_url) as r:
@@ -283,6 +304,14 @@ class UpdateChecker(QObject):
             raise RuntimeError("The downloaded update doesn't match its published checksum, "
                                "so it was deleted and not installed.")
         self.downloaded.emit(("package", dest, expected, info.version))
+
+
+def _local_matches(root, rel, expected):
+    parts = rel.replace("\\", "/").split("/")
+    if ".." in parts:
+        return False
+    path = os.path.join(root, "app", *parts)
+    return os.path.exists(path) and sha256_file(path) == str(expected).lower()
 
 
 def _friendly(e):

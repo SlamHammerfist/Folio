@@ -108,8 +108,15 @@ def main():
     make_update_package(app)
 
 
+# Large files that rarely change. Patch packages leave them out and list their SHA-256 instead; the
+# update helper copies them from the current installation (after checking the hash).
+KEEP_DIRS = ["tessdata"]
+
+
 def make_update_package(app):
-    """dist/Folio-Update-<version>.zip (Folio's code only) + dist/update.json describing it."""
+    """Builds the in-place update packages in dist/:
+       Folio-Update-<v>.zip + update.json    full app folder (understood by every Folio with an updater)
+       Folio-Patch-<v>.zip  + update2.json   app folder minus the KEEP_DIRS files (Folio 1.5.2+)"""
     import hashlib
     import json
     import platform
@@ -123,18 +130,44 @@ def make_update_package(app):
                f"pymupdf{pymupdf.VersionBind}|rev{RUNTIME_REV}")
     dist = os.path.dirname(OUT)
     for old in os.listdir(dist):
-        if old.startswith("Folio-Update-") and old.endswith(".zip"):
+        if (old.startswith("Folio-Update-") or old.startswith("Folio-Patch-")) and old.endswith(".zip"):
             os.remove(os.path.join(dist, old))
-    zpath = os.path.join(dist, f"Folio-Update-{version}.zip")
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        for d, _, files in os.walk(app):
-            for f in sorted(files):
-                full = os.path.join(d, f)
-                z.write(full, "app/" + os.path.relpath(full, app).replace(os.sep, "/"))
-    sha = hashlib.sha256(open(zpath, "rb").read()).hexdigest()
+
+    files = []
+    for d, _, names in os.walk(app):
+        for f in sorted(names):
+            full = os.path.join(d, f)
+            files.append((full, os.path.relpath(full, app).replace(os.sep, "/")))
+
+    def sha256(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    keep = {rel: sha256(full) for full, rel in files if rel.split("/")[0] in KEEP_DIRS}
+
+    def build(name, skip, extra=None):
+        zpath = os.path.join(dist, name)
+        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+            for full, rel in files:
+                if rel not in skip:
+                    z.write(full, "app/" + rel)
+            if extra:
+                z.writestr("keep.json", json.dumps(extra, indent=2))
+        return zpath
+
+    full_zip = build(f"Folio-Update-{version}.zip", set())
+    patch_zip = build(f"Folio-Patch-{version}.zip", set(keep), keep)
     with open(os.path.join(dist, "update.json"), "w", encoding="utf-8") as f:
-        json.dump({"version": version, "runtime": runtime, "zip": os.path.basename(zpath), "sha256": sha}, f, indent=2)
-    print(f"Update package {os.path.basename(zpath)} ({os.path.getsize(zpath) / 1024:.0f} KB) for runtime {runtime}")
+        json.dump({"version": version, "runtime": runtime, "zip": os.path.basename(full_zip),
+                   "sha256": sha256(full_zip)}, f, indent=2)
+    with open(os.path.join(dist, "update2.json"), "w", encoding="utf-8") as f:
+        json.dump({"format": 2, "version": version, "runtime": runtime, "zip": os.path.basename(patch_zip),
+                   "sha256": sha256(patch_zip), "keep": keep}, f, indent=2)
+    print(f"Update packages: full {os.path.getsize(full_zip) / 1024:.0f} KB, "
+          f"patch {os.path.getsize(patch_zip) / 1024:.0f} KB (keeps {len(keep)} file(s)) for runtime {runtime}")
 
 
 if __name__ == "__main__":

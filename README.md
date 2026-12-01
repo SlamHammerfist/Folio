@@ -23,9 +23,10 @@ Folio checks GitHub for a new release about once a day (turn it off under *Help 
 Automatically*, or check any time with *Help → Check for Updates*). When one is available it shows the
 release notes and offers **Download and Install**, **Remind Me Later** or **Skip This Version**.
 
-Normal updates are small (a few hundred KB): Folio downloads an update package, verifies its SHA-256
-against the published value, then closes and lets its update helper swap in the new code and restart
-Folio. The helper runs on Folio's own signed Python, so no new program has to be started, and Windows
+Normal updates are small (a few hundred KB): Folio downloads a patch with only its own code, verifies
+its SHA-256 against the published value, then closes and lets its update helper swap in the new code
+and restart Folio. Large files that didn't change (the OCR language data) are taken from the current
+installation after checking their SHA-256; if they don't match, Folio uses the full update package. The helper runs on Folio's own signed Python, so no new program has to be started, and Windows
 asks for administrator approval only when Folio is installed in Program Files. Releases that change the
 bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified installer.
 
@@ -103,7 +104,8 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
    bundled Python/Qt/PyMuPDF changed).
 2. Write the notes in `release-notes/<version>.md` and commit.
 3. Run `.\release.ps1`. It builds everything, writes checksums, tags `v<version>`, pushes, and publishes a
-   GitHub release with the installer, its `.sha256`, the update package and `update.json`.
+   GitHub release with the installer, its `.sha256`, the full update package (`update.json`) and the
+   slim patch (`update2.json`, which lists the files it keeps from the current installation).
 
 ## Tests
 
@@ -117,6 +119,7 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
 .\.venv\Scripts\python tests\theme_test.py <out-dir>        # light / dark / system themes, Dark Pages
 .\.venv\Scripts\python tests\ocr_test.py <out-dir>          # OCR text layer, rotations, cancel, undo
 .\.venv\Scripts\python tests\find_test.py <out-dir>         # find next / previous, F3, counter
+.\.venv\Scripts\python tests\patch_test.py <out-dir>        # slim patch updates (needs a fresh build)
 ```
 
 ## Project layout

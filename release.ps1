@@ -17,7 +17,8 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
 $exe = "dist\Folio-Setup-$version.exe"
 $zip = "dist\Folio-Update-$version.zip"
-foreach ($f in $exe, $zip, "dist\update.json") { if (-not (Test-Path $f)) { throw "Missing $f" } }
+$patch = "dist\Folio-Patch-$version.zip"
+foreach ($f in $exe, $zip, "dist\update.json", $patch, "dist\update2.json") { if (-not (Test-Path $f)) { throw "Missing $f" } }
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$PWD\$exe.sha256", "$hash  Folio-Setup-$version.exe`n")
 
@@ -25,5 +26,5 @@ git tag -a $tag -m "Folio $version"
 git push origin HEAD
 git push origin $tag
 $draftArg = @(); if ($Draft) { $draftArg = @("--draft") }
-gh release create $tag $exe "$exe.sha256" $zip "dist\update.json" --title "Folio $version" --notes-file $notes @draftArg
+gh release create $tag $exe "$exe.sha256" $zip "dist\update.json" $patch "dist\update2.json" --title "Folio $version" --notes-file $notes @draftArg
 Write-Host "Released $tag"
