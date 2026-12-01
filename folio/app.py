@@ -341,6 +341,10 @@ class MainWindow(QMainWindow):
         self._manual_update_check = False
         self._updating = False
         QTimer.singleShot(5000, self._auto_update_check)
+        self._update_timer = QTimer(self)  # keep checking while Folio stays open
+        self._update_timer.setInterval(int(os.environ.get("FOLIO_UPDATE_PERIOD_SECS", str(6 * 3600))) * 1000)
+        self._update_timer.timeout.connect(self._auto_update_check)
+        self._update_timer.start()
 
     # ================================================================== tabs
     @property
@@ -1763,20 +1767,35 @@ class MainWindow(QMainWindow):
             self.status_msg.setText("Checking for updates...")
         self.updater.check()
 
+    UPDATE_MIN_GAP = 3600       # automatic checks: at most once an hour (GitHub limits anonymous requests)
+    UPDATE_REMIND_GAP = 12 * 3600  # automatic "update available" window: once per version every 12 hours
+
     def _auto_update_check(self):
-        import time
+        """Runs at start-up and every few hours while open."""
         if not self.settings.value("auto_update", True, bool):
             return
         last = float(self.settings.value("last_update_check", 0) or 0)
-        if time.time() - last < 20 * 3600:  # at most about once a day
+        if time.time() - last < self.UPDATE_MIN_GAP:
             return
-        self.settings.setValue("last_update_check", time.time())
         self.check_for_updates(manual=False)
 
+    def _update_check_succeeded(self):
+        self.settings.setValue("last_update_check", time.time())  # failed checks don't count
+
     def _update_found(self, info):
-        self.status_msg.setText(f"{APP_NAME} {info.version} is available.")
-        if not self._manual_update_check and self.settings.value("skip_version", "") == info.version:
-            return
+        self._update_check_succeeded()
+        session.log(f"Update check: {info.version} available ({'manual' if self._manual_update_check else 'automatic'})")
+        self.status_msg.setText(f"{APP_NAME} {info.version} is available. Use Help > Check for Updates to install it.")
+        if not self._manual_update_check:
+            if self.settings.value("skip_version", "") == info.version:
+                return
+            # don't pop the window up on every start after "Remind Me Later"
+            last_v = self.settings.value("reminded_version", "")
+            last_t = float(self.settings.value("reminded_at", 0) or 0)
+            if last_v == info.version and time.time() - last_t < self.UPDATE_REMIND_GAP:
+                return
+            self.settings.setValue("reminded_version", info.version)
+            self.settings.setValue("reminded_at", time.time())
         d = dlg.UpdateDialog(info, current_version(), can_install=install_root() is not None, parent=self)
         d.exec()
         if d.choice == "skip":
@@ -1789,12 +1808,15 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl(info.page_url))
 
     def _update_none(self, latest):
+        self._update_check_succeeded()
+        session.log(f"Update check: up to date ({current_version()})")
         self.status_msg.setText(f"{APP_NAME} is up to date.")
         if self._manual_update_check:
             QMessageBox.information(self, APP_NAME, f"You're up to date.\n\n{APP_NAME} {current_version()} "
                                                     f"is the latest version.")
 
     def _update_failed(self, msg):
+        session.log(f"Update check failed: {msg}")
         self.status_msg.setText("Couldn't check for updates.")
         if self._manual_update_check:
             QMessageBox.warning(self, APP_NAME, f"Couldn't check for updates.\n\n{msg}")

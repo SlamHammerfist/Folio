@@ -226,7 +226,44 @@ def main():
     win._auto_update_check()
     time.sleep(1)
     QApplication.processEvents()
-    check("checked recently -> no check", not shown)
+    check("checked within the last hour -> no check", not shown)
+
+    # a check two hours ago no longer blocks (it used to wait ~a day)
+    D.UpdateDialog.exec = lambda self: fake_exec(self, "later")  # "Remind Me Later" from here on
+    win.settings.setValue("skip_version", "")
+    win.settings.setValue("last_update_check", time.time() - 2 * 3600)
+    win.settings.setValue("reminded_at", 0)
+    win._auto_update_check()
+    check("start-up check runs if the last one was over an hour ago", wait_for(lambda: shown, 10))
+    check("successful check is recorded", time.time() - float(win.settings.value("last_update_check")) < 30)
+    # "Remind Me Later" must not pop up on every start
+    shown.clear()
+    win.settings.setValue("last_update_check", time.time() - 2 * 3600)
+    win.status_msg.setText("")
+    win._auto_update_check()
+    wait_for(lambda: "available" in win.status_msg.text(), 10)
+    QApplication.processEvents()
+    check("same version not popped up again within 12 hours", not shown and "available" in win.status_msg.text(),
+          win.status_msg.text())
+    win.settings.setValue("reminded_at", time.time() - 13 * 3600)
+    win.settings.setValue("last_update_check", time.time() - 2 * 3600)
+    win._auto_update_check()
+    check("...but offered again after 12 hours", wait_for(lambda: shown, 10))
+    # a failed check doesn't count, so the next start tries again
+    shown.clear()
+    good_url = os.environ["FOLIO_UPDATE_URL"]
+    os.environ["FOLIO_UPDATE_URL"] = "http://127.0.0.1:9/releases/latest"
+    win.settings.setValue("last_update_check", 0)
+    win.status_msg.setText("")
+    win._auto_update_check()
+    wait_for(lambda: "Couldn't" in win.status_msg.text(), 15)
+    check("failed check isn't recorded (retried next time)", float(win.settings.value("last_update_check") or 0) == 0)
+    os.environ["FOLIO_UPDATE_URL"] = good_url
+    check("keeps checking while open (every 6 hours)", win._update_timer.isActive()
+          and win._update_timer.interval() == 6 * 3600 * 1000)
+    from folio import session as S
+    logtext = open(S.log_path(), encoding="utf-8").read()
+    check("check results are logged", "Update check: 9.9.9 available" in logtext and "Update check failed" in logtext)
 
     # download + install: unsaved work is handled, installer launched with the right options, window closes
     sample = os.path.join(OUT, "work.pdf")
