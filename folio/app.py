@@ -1,9 +1,12 @@
 """Folio main window."""
+import json
 import os
 import sys
+import time
+import uuid
 
 import pymupdf as fitz
-from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QIcon, QImage, QIntValidator, QKeySequence, QPainter, QPalette, QPixmap,
 )
@@ -18,6 +21,8 @@ from PySide6.QtWidgets import (
 from . import APP_NAME, APP_VERSION
 from . import dialogs as dlg
 from . import ocr as ocrmod
+from . import session
+from .bookmarks import BookmarkPanel
 from . import theme
 from .document import Document
 from .icons import app_icon, icon
@@ -220,12 +225,17 @@ class Tab:
     """One open document: its model and its page view."""
 
     def __init__(self, win):
+        self.key = uuid.uuid4().hex   # names this tab's recovery copy
+        self.rev_saved = None         # document revision last copied for recovery
+        self.recovered = False
         self.model = Document()
         self.view = DocumentView(self.model)
         self.view.signature_provider = win.get_signature
 
 
 class MainWindow(QMainWindow):
+    error_reported = Signal(str)  # unhandled errors from any thread -> shown on the UI thread
+
     def __init__(self):
         super().__init__()
         self.settings = app_settings()
@@ -271,9 +281,14 @@ class MainWindow(QMainWindow):
         self.thumbs.itemSelectionChanged.connect(self._thumb_clicked)
         self.thumbs.setContextMenuPolicy(Qt.CustomContextMenu)
         self.thumbs.customContextMenuRequested.connect(self._thumb_menu)
-        self.dock = QDockWidget("Pages", self)
+        self.bookmarks = BookmarkPanel(self)
+        self.side = QTabWidget()
+        self.side.setDocumentMode(True)
+        self.side.addTab(self.thumbs, "Pages")
+        self.side.addTab(self.bookmarks, "Bookmarks")
+        self.dock = QDockWidget("Navigation", self)
         self.dock.setObjectName("pagesDock")
-        self.dock.setWidget(self.thumbs)
+        self.dock.setWidget(self.side)
         self.dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable)
         self.dock.setMinimumWidth(170)
         self.addDockWidget(Qt.LeftDockWidgetArea, self.dock)
@@ -281,6 +296,15 @@ class MainWindow(QMainWindow):
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setInterval(0)
         self._thumb_timer.timeout.connect(self._render_thumb_batch)
+
+        # crash safety: recovery copies of unsaved work
+        self.recovery = session.Recovery()
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(int(os.environ.get("FOLIO_AUTOSAVE_SECS", "60")) * 1000)
+        self._autosave_timer.timeout.connect(self.autosave)
+        self._autosave_timer.start()
+        self.error_reported.connect(self._show_error, Qt.QueuedConnection)
+        self._last_error_box = 0.0
 
         self._build_actions()
         self._build_menus()
@@ -372,8 +396,14 @@ class MainWindow(QMainWindow):
 
     def _on_tab_model_changed(self, tab, pages):
         idx = self.tabs.indexOf(tab.view)
+        if not tab.model.dirty:
+            tab.recovered = False
+            if tab.rev_saved is not None:
+                self.recovery.drop(tab.key)
+                tab.rev_saved = None
         if idx >= 0:
-            self.tabs.setTabText(idx, tab.model.title + (" *" if tab.model.dirty else ""))
+            self.tabs.setTabText(idx, tab.model.title + (" (recovered)" if tab.recovered else "")
+                                 + (" *" if tab.model.dirty else ""))
             self.tabs.setTabToolTip(idx, tab.model.path or "Not saved yet")
         if self._is_current(tab):
             self._on_model_changed(pages)
@@ -398,8 +428,10 @@ class MainWindow(QMainWindow):
         if not self.maybe_save():
             return False
         tab.view._close_editor()
+        self._remember_position(tab)
         self.tabs.removeTab(self.tabs.indexOf(tab.view))
         self.tab_list.remove(tab)
+        self.recovery.drop(tab.key)
         tab.model.close()
         tab.view.deleteLater()
         self._on_model_changed(None)
@@ -537,6 +569,7 @@ class MainWindow(QMainWindow):
             self.tabs.setTabIcon(i, icon("page"))
         self.welcome.restyle()
         self.thumbs.restyle()
+        self.bookmarks.restyle()
         self.scan_banner.restyle()
         self._paint_color_btn()
         for i in range(self.thumbs.count()):
@@ -710,6 +743,10 @@ class MainWindow(QMainWindow):
         m.addActions([self.act_prev, self.act_next])
         m.addSeparator()
         m.addAction(self.dock.toggleViewAction())
+        self.act_restore_session = m.addAction("Reopen Tabs from Last Time")
+        self.act_restore_session.setCheckable(True)
+        self.act_restore_session.setChecked(self.settings.value("restore_session", True, bool))
+        self.act_restore_session.toggled.connect(lambda on: self.settings.setValue("restore_session", on))
         m.addSeparator()
         tm = m.addMenu("&Theme")
         self.theme_group = QActionGroup(self)
@@ -757,6 +794,7 @@ class MainWindow(QMainWindow):
         m.addAction("&Keyboard Shortcuts", self.show_shortcuts)
         m.addSeparator()
         m.addAction("Check for &Updates...", lambda: self.check_for_updates(manual=True))
+        m.addAction("Open &Log Folder", self.open_log_folder)
         self.act_auto_update = m.addAction("Check for Updates Automatically")
         self.act_auto_update.setCheckable(True)
         self.act_auto_update.setChecked(self.settings.value("auto_update", True, bool))
@@ -895,6 +933,7 @@ class MainWindow(QMainWindow):
             self.welcome.refresh(self.recent_files())
         if pages is None:
             self._rebuild_thumbs()
+            self.bookmarks.load()
         elif pages:
             for i in pages:
                 self._queue_thumb(i, front=True)
@@ -915,6 +954,7 @@ class MainWindow(QMainWindow):
         n = len(self.model)
         self.page_edit.setText(str(i + 1) if n else "")
         self.status_page.setText(f"Page {i + 1} of {n}   |   {int(round(self.view.zoom * 100))}%" if n else "")
+        self.bookmarks.sync(i)
         if 0 <= i < self.thumbs.count():
             self.thumbs.blockSignals(True)
             if len(self.thumbs.selectedItems()) <= 1:
@@ -1123,7 +1163,7 @@ class MainWindow(QMainWindow):
         tab.model.set_doc(doc, path if is_pdf else None, password, dirty=not is_pdf)
         if is_pdf:
             self._add_recent(path)
-        QTimer.singleShot(0, tab.view.fit_width)
+        QTimer.singleShot(0, lambda t=tab: self._restore_position(t))
 
     def save(self):
         if not self.model.is_open:
@@ -1771,7 +1811,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         if self._updating:  # work was already saved before the update started
-            self.settings.setValue("geometry", self.saveGeometry())
+            self._closing_cleanly()
             e.accept()
             return
         if len(self.tab_list) > 1:
@@ -1789,8 +1829,160 @@ class MainWindow(QMainWindow):
                 if not self.maybe_save():
                     e.ignore()
                     return
-        self.settings.setValue("geometry", self.saveGeometry())
+        self._closing_cleanly()
         e.accept()
+
+    def _closing_cleanly(self):
+        for tab in self.tab_list:
+            self._remember_position(tab)
+            self.recovery.drop(tab.key)
+        self._save_session()
+        self.settings.setValue("geometry", self.saveGeometry())
+
+    # ================================================== remembering your place
+    def _positions(self):
+        try:
+            data = json.loads(self.settings.value("positions", "{}") or "{}")
+            return data if isinstance(data, dict) else {}
+        except ValueError:
+            return {}
+
+    @staticmethod
+    def _path_key(path):
+        return os.path.normcase(os.path.abspath(path))
+
+    def _remember_position(self, tab):
+        m, v = tab.model, tab.view
+        if not m.is_open or not m.path or not v.widgets:
+            return
+        i = v.current_page()
+        w = v.widgets[i]
+        frac = (v.verticalScrollBar().value() - w.y()) / max(1, w.height())
+        pos = self._positions()
+        key = self._path_key(m.path)
+        pos.pop(key, None)
+        pos[key] = {"page": i, "zoom": round(v.zoom, 4), "frac": round(max(-0.5, min(1.0, frac)), 4)}
+        while len(pos) > 300:
+            pos.pop(next(iter(pos)))
+        self.settings.setValue("positions", json.dumps(pos))
+
+    def _restore_position(self, tab):
+        if tab not in self.tab_list or not tab.model.is_open:
+            return
+        v = tab.view
+        pos = self._positions().get(self._path_key(tab.model.path)) if tab.model.path else None
+        if not pos or not isinstance(pos, dict) or not (0 <= int(pos.get("page", -1)) < len(tab.model)):
+            v.fit_width()
+            return
+        v.set_zoom(float(pos.get("zoom", 1.0)))
+        page = int(pos["page"])
+        v.go_to_page(page)
+        w = v.widgets[page]
+        v.verticalScrollBar().setValue(int(w.y() + float(pos.get("frac", 0)) * w.height()))
+        v._on_scroll()
+
+    def _save_session(self):
+        files = [t.model.path for t in self.tab_list if t.model.path and os.path.exists(t.model.path)]
+        current = self.current_tab.model.path if self.current_tab is not self._empty else None
+        self.settings.setValue("session", json.dumps({"files": files, "current": current}))
+
+    def restore_session(self):
+        """Reopen the tabs that were open when Folio last closed."""
+        if not self.settings.value("restore_session", True, bool):
+            return False
+        try:
+            data = json.loads(self.settings.value("session", "{}") or "{}")
+        except ValueError:
+            return False
+        files = [f for f in data.get("files", []) if isinstance(f, str) and os.path.exists(f)]
+        for f in files:
+            self.open_path(f)
+        cur = data.get("current")
+        if cur and self.find_tab(cur):
+            self.switch_to(self.find_tab(cur))
+        return bool(files)
+
+    # ======================================================== crash safety
+    def autosave(self):
+        """Keep a recovery copy of every document with unsaved changes."""
+        for t in self.tab_list:
+            m = t.model
+            if not m.is_open:
+                continue
+            if m.dirty and not m.password:  # password-protected files are never written unencrypted
+                if t.rev_saved != m.revision:
+                    try:
+                        self.recovery.save(t.key, m.doc.tobytes(), {"path": m.path or "", "title": m.title})
+                        t.rev_saved = m.revision
+                    except Exception as ex:
+                        session.log(f"Couldn't write recovery copy for {m.title}: {ex}")
+            elif t.rev_saved is not None:
+                self.recovery.drop(t.key)
+                t.rev_saved = None
+
+    def startup(self, paths=(), crashed=False):
+        """After the window appears: offer recovered work, then open files or the last session."""
+        items = self.recovery.pending()
+        if crashed:
+            session.log("The previous session ended unexpectedly.")
+        restored = self.offer_recovery(items, crashed) if items else []
+        if not items and crashed:
+            self.status_msg.setText("Folio closed unexpectedly last time. Details are in the log "
+                                    "(Help > Open Log Folder).")
+        if paths:
+            for p in paths:
+                self.open_path(p)
+        else:
+            self.restore_session()
+        if restored:  # recovered work stays in front
+            self.switch_to(restored[0])
+
+    def offer_recovery(self, items, crashed=True):
+        """Ask which recovered documents to restore; returns the restored tabs."""
+        d = dlg.RecoveryDialog(items, crashed, self)
+        d.exec()
+        restored = []
+        for item in items:
+            if item["key"] in d.restore_keys:
+                try:
+                    with open(item["file"], "rb") as f:
+                        data = f.read()
+                    doc = fitz.open(stream=data, filetype="pdf")
+                except Exception as ex:
+                    QMessageBox.warning(self, APP_NAME, f"Couldn't restore {item.get('title', '')}:\n{ex}")
+                    continue
+                tab = self.new_tab()
+                tab.key = item["key"]
+                tab.recovered = True
+                path = item.get("path") or None
+                tab.model.set_doc(doc, path, dirty=True)
+                tab.rev_saved = tab.model.revision  # the recovery copy already holds this state
+                self._on_tab_model_changed(tab, set())
+                restored.append(tab)
+                QTimer.singleShot(0, lambda t=tab: self._restore_position(t))
+            else:
+                self.recovery.drop(item["key"])
+        return restored
+
+    def _show_error(self, text):
+        if time.time() - self._last_error_box < 10:  # don't flood the screen if errors repeat
+            return
+        self._last_error_box = time.time()
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(APP_NAME)
+        box.setText("Something went wrong, but Folio kept running and your documents are still open.")
+        box.setInformativeText("If something looks off, save your work. Details were written to the log.")
+        box.setDetailedText(text[-4000:])
+        logs = box.addButton("Open Log Folder", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Ok)
+        box.exec()
+        if box.clickedButton() is logs:
+            self.open_log_folder()
+
+    def open_log_folder(self):
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(session.log_dir()))
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -1875,9 +2067,16 @@ def main():
     paths = [os.path.abspath(a) for a in sys.argv[1:] if not a.startswith("-")]
     if "--new-window" not in sys.argv and send_to_running_instance(paths):
         return 0
+    guard = session.CrashGuard()
+    crashed = guard.previous_crashed()
+    guard.start()
+    session.log(f"{APP_NAME} {APP_VERSION} started")
     win = MainWindow()
+    session.install_error_logging(lambda text: win.error_reported.emit(text))
     win._instance_server = start_instance_server(win)
     win.show()
-    if paths:
-        QTimer.singleShot(0, lambda: [win.open_path(p) for p in paths])
-    return app.exec()
+    QTimer.singleShot(0, lambda: win.startup(paths, crashed))
+    code = app.exec()
+    guard.stop()
+    session.log(f"{APP_NAME} closed normally")
+    return code

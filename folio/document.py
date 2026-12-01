@@ -18,6 +18,7 @@ class Document(QObject):
         self.path = None
         self.password = None
         self.dirty = False
+        self.revision = 0  # bumped on every change; used to decide when to refresh recovery copies
         self._undo = []
         self._redo = []
 
@@ -60,6 +61,7 @@ class Document(QObject):
         self.path = path
         self.password = password
         self.dirty = dirty
+        self.revision += 1
         self._undo.clear()
         self._redo.clear()
         self.changed.emit(None)
@@ -111,6 +113,7 @@ class Document(QObject):
         self._redo.append(self._snapshot())
         self._restore(self._undo.pop())
         self.dirty = True
+        self.revision += 1
         self.changed.emit(None)
 
     def redo(self):
@@ -119,10 +122,12 @@ class Document(QObject):
         self._undo.append(self._snapshot())
         self._restore(self._redo.pop())
         self.dirty = True
+        self.revision += 1
         self.changed.emit(None)
 
     def mark_changed(self, pages=None):
         self.dirty = True
+        self.revision += 1
         self.changed.emit(pages)
 
     # ---- save ---------------------------------------------------------

@@ -42,6 +42,12 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
 
 **Read**
 - Continuous scrolling, zoom (Ctrl + wheel, Fit width / Fit page), page thumbnails
+- **Bookmarks** panel: the document's table of contents as a tree; click to jump; add, rename, delete
+  and drag to reorder (saved in the PDF, undoable)
+- Reopens each PDF at the page and zoom you left it, and reopens your last tabs on start-up
+  (*View → Reopen Tabs from Last Time*)
+- **Crash safety**: recovery copies of unsaved work (offered back after an unexpected exit), and an
+  error log (*Help → Open Log Folder*)
 - Find text (Ctrl+F) with Next / Previous buttons and a match counter; F3 / Shift+F3 or Enter / Shift+Enter
   step through matches
 - Select and copy text, clickable links, password-protected PDFs, printing
@@ -120,6 +126,7 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
 .\.venv\Scripts\python tests\ocr_test.py <out-dir>          # OCR text layer, rotations, cancel, undo
 .\.venv\Scripts\python tests\find_test.py <out-dir>         # find next / previous, F3, counter
 .\.venv\Scripts\python tests\patch_test.py <out-dir>        # slim patch updates (needs a fresh build)
+.\.venv\Scripts\python tests\basics_test.py <out-dir>       # bookmarks, remembered place/tabs, crash recovery
 ```
 
 ## Project layout
@@ -134,6 +141,8 @@ folio/updater.py        release check, download + checksum verification
 folio/update_helper.py  applies an update package and restarts Folio
 folio/theme.py          light / dark colour sets and palette
 folio/ocr.py            OCR: recognise scanned pages, write the invisible text layer
+folio/bookmarks.py      Bookmarks panel (PDF outline)
+folio/session.py        error log, unexpected-exit detection, recovery copies
 tessdata/               Tesseract English language data (Apache-2.0)
 folio/icons.py          icons (Windows Segoe Fluent icon font)
 installer/              stage.py (bundle + update package) and folio.iss (Inno Setup)

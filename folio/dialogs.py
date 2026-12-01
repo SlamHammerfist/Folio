@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QStandardPaths, Qt
 from . import theme
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+    QAbstractItemView, QListWidgetItem, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
     QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QRadioButton, QSpinBox,
     QTabWidget, QVBoxLayout, QWidget,
@@ -620,3 +620,53 @@ class OcrDialog(QDialog):
                 QMessageBox.warning(self, self.windowTitle(), str(e))
                 return
         self.accept()
+
+
+# ---------------------------------------------------------------------- recovery
+class RecoveryDialog(QDialog):
+    """Offer documents that had unsaved changes when Folio last stopped."""
+
+    def __init__(self, items, crashed=True, parent=None):
+        super().__init__(parent)
+        import time as _t
+        self.setWindowTitle("Recover unsaved work")
+        self.resize(560, 320)
+        self.restore_keys = set()
+        lay = QVBoxLayout(self)
+        head = QLabel("<b>Folio closed unexpectedly.</b>" if crashed else "<b>Unsaved work was found.</b>")
+        lay.addWidget(head)
+        lay.addWidget(QLabel("These documents had unsaved changes. Choose which to restore; the rest are discarded."))
+        self.list = QListWidget()
+        for it in items:
+            when = _t.strftime("%d %b %H:%M", _t.localtime(it.get("time", 0)))
+            where = it.get("path") or "not saved yet"
+            li = QListWidgetItem(f"{it.get('title', 'Untitled')}    —    {where}    (saved {when})")
+            li.setFlags(li.flags() | Qt.ItemIsUserCheckable)
+            li.setCheckState(Qt.Checked)
+            li.setData(Qt.UserRole, it["key"])
+            self.list.addItem(li)
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        discard = QPushButton("Discard All")
+        restore = QPushButton("Restore Selected")
+        restore.setDefault(True)
+        row.addWidget(discard)
+        row.addStretch()
+        row.addWidget(restore)
+        lay.addLayout(row)
+        discard.clicked.connect(self._discard)
+        restore.clicked.connect(self._restore)
+
+    def _restore(self):
+        self.restore_keys = {self.list.item(k).data(Qt.UserRole) for k in range(self.list.count())
+                             if self.list.item(k).checkState() == Qt.Checked}
+        self.accept()
+
+    def _discard(self):
+        if QMessageBox.question(self, self.windowTitle(), "Discard all recovered changes? This can't be undone.") \
+                == QMessageBox.Yes:
+            self.restore_keys = set()
+            self.accept()
+
+    def reject(self):  # closing the window = keep everything checked (safer than losing work)
+        self._restore()
