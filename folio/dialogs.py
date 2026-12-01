@@ -553,3 +553,70 @@ class UpdateDialog(QDialog):
     def _done(self, choice):
         self.choice = choice
         self.accept()
+
+
+# --------------------------------------------------------------------------- OCR
+class OcrDialog(QDialog):
+    """Choose pages + language for text recognition."""
+
+    LANG_NAMES = {"eng": "English", "deu": "German", "fra": "French", "spa": "Spanish", "ita": "Italian",
+                  "por": "Portuguese", "nld": "Dutch", "pol": "Polish", "rus": "Russian", "jpn": "Japanese",
+                  "chi_sim": "Chinese (Simplified)", "chi_tra": "Chinese (Traditional)", "kor": "Korean"}
+
+    def __init__(self, count, current, languages, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Recognize Text (OCR)")
+        self.count = count
+        lay = QVBoxLayout(self)
+        intro = QLabel("Folio reads the text in scanned pages and adds it as an invisible layer, so you can "
+                       "search, select and copy it. The pages look exactly the same.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        box = QGroupBox("Pages")
+        bl = QVBoxLayout(box)
+        self.r_all = QRadioButton(f"All pages ({count})")
+        self.r_cur = QRadioButton(f"Current page ({current + 1})")
+        self.r_rng = QRadioButton("Pages:")
+        self.rng = QLineEdit(f"1-{count}")
+        self.rng.textEdited.connect(lambda: self.r_rng.setChecked(True))
+        self.r_all.setChecked(True)
+        self.current = current
+        row = QHBoxLayout()
+        row.addWidget(self.r_rng)
+        row.addWidget(self.rng)
+        for w in (self.r_all, self.r_cur):
+            bl.addWidget(w)
+        bl.addLayout(row)
+        lay.addWidget(box)
+        form = QFormLayout()
+        self.lang = QComboBox()
+        for code in languages:
+            self.lang.addItem(self.LANG_NAMES.get(code, code), code)
+        form.addRow("Language:", self.lang)
+        lay.addLayout(form)
+        self.skip = QCheckBox("Skip pages that already contain text")
+        self.skip.setChecked(True)
+        lay.addWidget(self.skip)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Recognize Text")
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.pages = []
+
+    @property
+    def language(self):
+        return self.lang.currentData()
+
+    def _ok(self):
+        if self.r_all.isChecked():
+            self.pages = list(range(self.count))
+        elif self.r_cur.isChecked():
+            self.pages = [self.current]
+        else:
+            try:
+                self.pages = [p for g in parse_ranges(self.rng.text(), self.count) for p in g]
+            except ValueError as e:
+                QMessageBox.warning(self, self.windowTitle(), str(e))
+                return
+        self.accept()

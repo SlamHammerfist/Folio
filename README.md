@@ -66,6 +66,9 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
 - Fill forms (click a field), and *prepare* forms by adding text fields and checkboxes
 - Page numbers, watermarks, flatten annotations/forms, edit document properties
 - Password protection (AES-256), remove a password, reduce file size
+- **Recognize Text (OCR)** for scanned PDFs: adds an invisible text layer so scanned pages can be
+  searched, selected and copied while looking exactly the same. A bar offers it when a document
+  looks scanned. English is included (Tesseract tessdata_best); rotated scans are handled
 
 ## Notes / limits
 
@@ -73,7 +76,8 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
   edited paragraph and underlines drawn as separate lines in the original aren't carried over, and if a
   paragraph grows a lot it can run into content below it.
 - Digital (certificate) signatures aren't supported; the Sign tool places a signature image.
-- Scanned PDFs are images; they have no selectable text (no OCR).
+- OCR quality depends on the scan; very low-resolution or skewed pages may come out with errors.
+  Only English language data is bundled.
 
 ## Building from source
 
@@ -110,6 +114,7 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
 .\.venv\Scripts\python tests\updater_test.py <out-dir>      # updater against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py <out-dir> # real in-place update of a staged copy
 .\.venv\Scripts\python tests\theme_test.py <out-dir>        # light / dark / system themes, Dark Pages
+.\.venv\Scripts\python tests\ocr_test.py <out-dir>          # OCR text layer, rotations, cancel, undo
 ```
 
 ## Project layout
@@ -123,6 +128,8 @@ folio/dialogs.py        signature, split, combine, page numbers, watermark, upda
 folio/updater.py        release check, download + checksum verification
 folio/update_helper.py  applies an update package and restarts Folio
 folio/theme.py          light / dark colour sets and palette
+folio/ocr.py            OCR: recognise scanned pages, write the invisible text layer
+tessdata/               Tesseract English language data (Apache-2.0)
 folio/icons.py          icons (Windows Segoe Fluent icon font)
 installer/              stage.py (bundle + update package) and folio.iss (Inno Setup)
 ```
@@ -130,4 +137,4 @@ installer/              stage.py (bundle + update package) and folio.iss (Inno S
 ## License
 
 Folio is licensed under the [GNU AGPL v3.0](LICENSE). It bundles PyMuPDF/MuPDF (AGPL-3.0),
-Qt for Python (LGPL-3.0) and Python (PSF License); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Qt for Python (LGPL-3.0), Python (PSF License) and Tesseract language data (Apache-2.0); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

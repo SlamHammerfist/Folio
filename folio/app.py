@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, APP_VERSION
 from . import dialogs as dlg
+from . import ocr as ocrmod
 from . import theme
 from .document import Document
 from .icons import app_icon, icon
@@ -180,6 +181,35 @@ class Welcome(QWidget):
         self.recent_label.setVisible(bool(recent))
 
 
+class ScanBanner(QWidget):
+    """'This document looks scanned' notice with a Recognize Text button."""
+
+    def __init__(self, on_ocr, on_close):
+        super().__init__()
+        self.setObjectName("scanBanner")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 6, 6, 6)
+        self.label = QLabel("This document looks scanned, so its text can't be searched or selected yet.")
+        self.button = QPushButton("Recognize Text")
+        self.button.clicked.connect(on_ocr)
+        self.close_btn = QToolButton()
+        self.close_btn.setText("\u2715")
+        self.close_btn.setAutoRaise(True)
+        self.close_btn.setToolTip("Dismiss")
+        self.close_btn.clicked.connect(on_close)
+        lay.addWidget(self.label, 1)
+        lay.addWidget(self.button)
+        lay.addWidget(self.close_btn)
+        self.hide()
+
+    def restyle(self):
+        t = theme.current
+        self.setStyleSheet(f"#scanBanner {{ background:{t['banner_bg']}; border-bottom:1px solid {t['banner_border']}; }}"
+                           f"#scanBanner QLabel {{ color:{t['banner_text']}; }}")
+        self.button.setIcon(icon("text"))
+
+
 def app_settings():
     """Folio's settings. FOLIO_SETTINGS (an .ini path) keeps test runs away from the real ones."""
     path = os.environ.get("FOLIO_SETTINGS")
@@ -228,7 +258,14 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.welcome)
         self.stack.addWidget(self.tabs)
-        self.setCentralWidget(self.stack)
+        self.scan_banner = ScanBanner(lambda: self.run_ocr(), self._dismiss_scan_banner)
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.scan_banner)
+        cl.addWidget(self.stack, 1)
+        self.setCentralWidget(central)
 
         self.thumbs = ThumbList(self.reorder_pages)
         self.thumbs.itemSelectionChanged.connect(self._thumb_clicked)
@@ -380,6 +417,90 @@ class MainWindow(QMainWindow):
                 return True
         return super().eventFilter(obj, e)
 
+    # =================================================================== OCR
+    def _update_scan_banner(self, recheck=True):
+        tab = self.current_tab
+        if tab is self._empty or not tab.model.is_open:
+            self.scan_banner.hide()
+            return
+        if recheck or not hasattr(tab, "scanned"):
+            try:
+                tab.scanned = ocrmod.looks_scanned(tab.model.doc)
+            except Exception:
+                tab.scanned = False
+        show = tab.scanned and not getattr(tab, "banner_dismissed", False) and bool(ocrmod.languages())
+        self.scan_banner.setVisible(show)
+
+    def _dismiss_scan_banner(self):
+        self.current_tab.banner_dismissed = True
+        self.scan_banner.hide()
+
+    def run_ocr(self, pages=None, language=None, skip_text=True):
+        """Recognise text on scanned pages and add an invisible, searchable layer."""
+        tab = self.current_tab
+        if tab is self._empty or not tab.model.is_open:
+            return
+        langs = ocrmod.languages()
+        if not langs:
+            QMessageBox.warning(self, APP_NAME, "The OCR language data is missing. Reinstall Folio to restore it.")
+            return
+        doc = tab.model.doc
+        if pages is None:
+            d = dlg.OcrDialog(len(doc), self.view.current_page(), langs, self)
+            if not d.exec():
+                return
+            pages, language, skip_text = d.pages, d.language, d.skip.isChecked()
+        language = language or ("eng" if "eng" in langs else langs[0])
+        todo = [i for i in pages if not skip_text or ocrmod.page_needs_ocr(doc[i])]
+        if not todo:
+            QMessageBox.information(self, APP_NAME, "The selected pages already contain text, so there's "
+                                                    "nothing to recognize.")
+            return
+        from PySide6.QtWidgets import QProgressDialog
+        pd = QProgressDialog("Recognizing text...", "Cancel", 0, len(todo), self)
+        pd.setWindowTitle("Recognize Text (OCR)")
+        pd.setWindowModality(Qt.WindowModal)
+        pd.setMinimumDuration(0)
+        pd.setAutoClose(False)
+        pd.setValue(0)
+        results, error = {}, None
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        try:
+            for k, i in enumerate(todo):
+                if pd.wasCanceled():
+                    break
+                pd.setLabelText(f"Recognizing text on page {i + 1}  ({k + 1} of {len(todo)})...")
+                pd.setValue(k)
+                QApplication.processEvents()
+                try:
+                    results[i] = ocrmod.recognize(doc[i], language)
+                except Exception as e:
+                    error = f"Page {i + 1}: {e}"
+                    break
+                QApplication.processEvents()
+        finally:
+            QApplication.restoreOverrideCursor()
+            cancelled = pd.wasCanceled()
+            pd.setValue(len(todo))
+            pd.close()
+        words = sum(len(w) for w in results.values())
+        if results and words:
+            tab.model.checkpoint()
+            for i, w in results.items():
+                ocrmod.add_text_layer(doc[i], w)
+            tab.model.mark_changed(None)
+            self._last_find = None  # earlier "no matches" results are stale now
+            self.find_label.setText("  ")
+        done = len(results)
+        if error:
+            QMessageBox.warning(self, APP_NAME, f"Text recognition stopped.\n\n{error}")
+        elif done and not words:
+            QMessageBox.information(self, APP_NAME, "No text was found on the selected pages.")
+        else:
+            note = f"Recognized text on {done} of {len(todo)} page(s)." if cancelled else \
+                f"Recognized text on {done} page(s). You can now search, select and copy it."
+            self.status_msg.setText(note + " (Undo removes it.)")
+
     # ================================================================= theme
     def set_theme(self, mode):
         self.settings.setValue("theme", mode)
@@ -414,6 +535,7 @@ class MainWindow(QMainWindow):
             self.tabs.setTabIcon(i, icon("page"))
         self.welcome.restyle()
         self.thumbs.restyle()
+        self.scan_banner.restyle()
         self._paint_color_btn()
         for i in range(self.thumbs.count()):
             self._queue_thumb(i)
@@ -528,6 +650,8 @@ class MainWindow(QMainWindow):
         self.act_combine = A("Combine Files...", self.combine_files, None, "merge", "Combine PDFs and images into one PDF")
         self.act_numbers = A("Add Page Numbers...", self.add_page_numbers, None, "numbers")
         self.act_watermark = A("Add Watermark...", self.add_watermark, None, "watermark")
+        self.act_ocr = A("&Recognize Text (OCR)...", lambda: self.run_ocr(), None, "text",
+                         "Make scanned pages searchable and selectable")
         self.act_flatten = A("Flatten Annotations && Forms", self.flatten, None, "flatten",
                              "Make annotations and form values a permanent part of the page")
 
@@ -549,7 +673,7 @@ class MainWindow(QMainWindow):
             self.act_actual, self.act_fit_width, self.act_fit_page, self.act_prev, self.act_next,
             self.act_rotate_left, self.act_rotate_right, self.act_delete_pages, self.act_insert_blank,
             self.act_insert_file, self.act_extract, self.act_split, self.act_numbers, self.act_watermark,
-            self.act_flatten, *self.tool_actions.values(),
+            self.act_flatten, self.act_ocr, *self.tool_actions.values(),
         ]
 
     def _build_menus(self):
@@ -612,6 +736,8 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("P&repare")
         m.addActions([self.act_combine])
+        m.addSeparator()
+        m.addAction(self.act_ocr)
         m.addSeparator()
         m.addAction(self.tool_actions["field_text"])
         m.addAction(self.tool_actions["field_check"])
@@ -764,6 +890,7 @@ class MainWindow(QMainWindow):
                 self._queue_thumb(i, front=True)
         self._update_actions()
         self._on_page_changed(self.view.current_page())
+        self._update_scan_banner(pages is None)
 
     def _update_actions(self):
         self.act_undo.setEnabled(self.model.can_undo())
@@ -1409,7 +1536,10 @@ class MainWindow(QMainWindow):
             count = self.view.search(text)
             self._last_find = text
             if not count:
-                self.status_msg.setText(f"No matches for “{text}”.")
+                hint = ""
+                if self.model.is_open and ocrmod.looks_scanned(self.model.doc):
+                    hint = "  This document looks scanned: use Prepare > Recognize Text (OCR) to make it searchable."
+                self.status_msg.setText(f"No matches for “{text}”." + hint)
         n = len(self.view.search_hits)
         self.find_label.setText(f"  {self.view.search_index + 1}/{n}  " if n else "  0/0  ")
 

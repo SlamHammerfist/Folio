@@ -10,6 +10,8 @@ The Windows installer bundles the following components, unmodified, as separate 
 | PyMuPDF (includes MuPDF) | 1.28.2 | GNU AGPL v3.0 (`LICENSE`) | https://github.com/pymupdf/PyMuPDF · https://mupdf.com |
 | Qt for Python (PySide6, Shiboken6) and Qt 6 libraries (Core, Gui, Widgets, PrintSupport, Network) | 6.12.1 | GNU LGPL v3.0 (`licenses/LGPL-3.0.txt`, which builds on `licenses/GPL-3.0.txt`) | https://www.qt.io/qt-for-python · https://code.qt.io |
 | Python runtime and standard library | 3.15.2 | Python Software Foundation License (`licenses/Python-PSF-LICENSE.txt`) | https://www.python.org |
+| Tesseract OCR engine (built into MuPDF) | 5.x | Apache License 2.0 (`licenses/Apache-2.0.txt`) | https://github.com/tesseract-ocr/tesseract |
+| Tesseract English language data (`tessdata/eng.traineddata`, tessdata_best) | — | Apache License 2.0 (`licenses/Apache-2.0.txt`) | https://github.com/tesseract-ocr/tessdata_best |
 | Microsoft Visual C++ runtime (vcruntime140*.dll, msvcp140*.dll, concrt140.dll) | — | Microsoft Visual C++ Redistributable license | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |
 
 ## Qt / LGPL note

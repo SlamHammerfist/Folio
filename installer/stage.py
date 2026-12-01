@@ -93,6 +93,8 @@ def main():
     for f in APP_FILES:
         if os.path.exists(os.path.join(ROOT, f)):
             shutil.copy2(os.path.join(ROOT, f), app)
+    if os.path.isdir(os.path.join(ROOT, "tessdata")):  # OCR language data
+        copytree(os.path.join(ROOT, "tessdata"), os.path.join(app, "tessdata"))
     if os.path.isdir(os.path.join(ROOT, "licenses")):
         copytree(os.path.join(ROOT, "licenses"), os.path.join(app, "licenses"))
     with open(os.path.join(rt, "RUNTIME_REV"), "w") as f:
