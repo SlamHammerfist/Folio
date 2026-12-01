@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, APP_VERSION
 from . import dialogs as dlg
+from . import theme
 from .document import Document
 from .icons import app_icon, icon
 from .viewer import DocumentView, rgb
@@ -63,11 +64,11 @@ class ThumbDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.State_Selected)
         if selected:
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#dbeafe"))
+            painter.setBrush(QColor(theme.current["thumb_sel"]))
             painter.drawRoundedRect(r.adjusted(3, 2, -3, -2), 8, 8)
         elif option.state & QStyle.State_MouseOver:
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#e5e7eb"))
+            painter.setBrush(QColor(theme.current["thumb_hover"]))
             painter.drawRoundedRect(r.adjusted(3, 2, -3, -2), 8, 8)
         ic = index.data(Qt.DecorationRole)
         top = r.top() + 6
@@ -75,7 +76,7 @@ class ThumbDelegate(QStyledItemDelegate):
             pm = ic.pixmap(self.ICON)
             sz = pm.deviceIndependentSize()
             painter.drawPixmap(int(r.center().x() - sz.width() / 2 + 1), top, pm)
-        painter.setPen(QColor("#1d4ed8") if selected else QColor("#374151"))
+        painter.setPen(QColor(theme.current["thumb_sel_text"] if selected else theme.current["thumb_text"]))
         f = painter.font()
         f.setBold(selected)
         painter.setFont(f)
@@ -102,9 +103,10 @@ class ThumbList(QListWidget):
         self.setDefaultDropAction(Qt.MoveAction)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setStyleSheet(
-            "QListWidget { background:#f3f4f6; border:none; }"
-        )
+        self.restyle()
+
+    def restyle(self):
+        self.setStyleSheet(f"QListWidget {{ background:{theme.current['panel']}; border:none; }}")
 
     def dropEvent(self, e):
         before = [self.item(k).data(Qt.UserRole) for k in range(self.count())]
@@ -118,16 +120,17 @@ class Welcome(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win = win
+        self.buttons = []
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignCenter)
         logo = QLabel()
         logo.setPixmap(app_icon().pixmap(96, 96))
         logo.setAlignment(Qt.AlignCenter)
         title = QLabel(APP_NAME)
-        title.setStyleSheet("font-size:28px; font-weight:600; color:#111827;")
+        self.title = title
         title.setAlignment(Qt.AlignCenter)
         sub = QLabel("Read, edit and prepare PDFs. Drop a file here or open one.")
-        sub.setStyleSheet("color:#4b5563; font-size:14px;")
+        self.sub = sub
         sub.setAlignment(Qt.AlignCenter)
         row = QHBoxLayout()
         row.setAlignment(Qt.AlignCenter)
@@ -138,22 +141,34 @@ class Welcome(QWidget):
             b.setMinimumHeight(40)
             b.setMinimumWidth(170)
             b.clicked.connect(fn)
+            b.setProperty("icon_name", ic)
+            self.buttons.append(b)
             row.addWidget(b)
         self.recent = QListWidget()
         self.recent.setMaximumWidth(520)
         self.recent.setMinimumWidth(420)
         self.recent.setMaximumHeight(220)
-        self.recent.setStyleSheet("QListWidget { border:1px solid #e5e7eb; border-radius:8px; background:white; }"
-                                  "QListWidget::item { padding:6px; }")
+
         self.recent.itemActivated.connect(lambda it: win.open_path(it.data(Qt.UserRole)))
         self.recent_label = QLabel("Recent files")
-        self.recent_label.setStyleSheet("color:#6b7280; margin-top:18px;")
         for w in (logo, title, sub):
             lay.addWidget(w)
         lay.addSpacing(16)
         lay.addLayout(row)
         lay.addWidget(self.recent_label, 0, Qt.AlignHCenter)
         lay.addWidget(self.recent, 0, Qt.AlignHCenter)
+
+    def restyle(self):
+        t = theme.current
+        self.title.setStyleSheet(f"font-size:28px; font-weight:600; color:{t['text']};")
+        self.sub.setStyleSheet(f"color:{t['subtext']}; font-size:14px;")
+        self.recent.setStyleSheet(f"QListWidget {{ border:1px solid {t['border']}; border-radius:8px;"
+                                  f" background:{t['base']}; color:{t['text']}; }} QListWidget::item {{ padding:6px; }}")
+        self.recent_label.setStyleSheet(f"color:{t['muted']}; margin-top:18px;")
+        for b in self.buttons:
+            b.setIcon(icon(b.property("icon_name")))
+        for k in range(self.recent.count()):
+            self.recent.item(k).setIcon(icon("page"))
 
     def refresh(self, recent):
         self.recent.clear()
@@ -163,6 +178,12 @@ class Welcome(QWidget):
             self.recent.addItem(it)
         self.recent.setVisible(bool(recent))
         self.recent_label.setVisible(bool(recent))
+
+
+def app_settings():
+    """Folio's settings. FOLIO_SETTINGS (an .ini path) keeps test runs away from the real ones."""
+    path = os.environ.get("FOLIO_SETTINGS")
+    return QSettings(path, QSettings.IniFormat) if path else QSettings("Folio", "Folio")
 
 
 class Tab:
@@ -177,7 +198,7 @@ class Tab:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.settings = QSettings("Folio", "Folio")
+        self.settings = app_settings()
         self.tab_list = []
         # Stand-in used when no document is open, so code can always ask self.model / self.view.
         self._empty = Tab(self)
@@ -204,13 +225,6 @@ class MainWindow(QMainWindow):
         self.tabs.tabBar().installEventFilter(self)
         self.tabs.tabBar().setContextMenuPolicy(Qt.CustomContextMenu)
         self.tabs.tabBar().customContextMenuRequested.connect(self._tab_menu)
-        self.tabs.setStyleSheet(
-            "QTabBar::tab { padding:6px 10px; min-width:90px; max-width:240px; background:#eef0f3;"
-            " border:1px solid #e5e7eb; border-bottom:none; border-top-left-radius:6px;"
-            " border-top-right-radius:6px; margin-right:2px; color:#4b5563; }"
-            "QTabBar::tab:selected { background:#ffffff; color:#111827; }"
-            "QTabBar::tab:hover:!selected { background:#e5e7eb; }"
-        )
         self.stack = QStackedWidget()
         self.stack.addWidget(self.welcome)
         self.stack.addWidget(self.tabs)
@@ -236,6 +250,14 @@ class MainWindow(QMainWindow):
         self._build_toolbars()
         self._build_status()
 
+        self.dark_pages = False
+        self._applying_theme = False
+        self.apply_theme(self.settings.value("theme", "system"))
+        self.act_dark_pages.setChecked(self.settings.value("dark_pages", False, bool))
+        try:
+            QApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
+        except AttributeError:
+            pass
         geo = self.settings.value("geometry")
         if geo:
             self.restoreGeometry(geo)
@@ -281,6 +303,8 @@ class MainWindow(QMainWindow):
         """Create an (empty) tab, wire it up and make it current."""
         tab = Tab(self)
         v = tab.view
+        v.set_canvas_color(theme.current["canvas"])
+        v.set_dark_pages(self.dark_pages)
         for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size"):
             setattr(v, k, self.tool_state[k])
         tab.model.changed.connect(lambda pages, t=tab: self._on_tab_model_changed(t, pages))
@@ -356,6 +380,79 @@ class MainWindow(QMainWindow):
                 return True
         return super().eventFilter(obj, e)
 
+    # ================================================================= theme
+    def set_theme(self, mode):
+        self.settings.setValue("theme", mode)
+        self.apply_theme(mode)
+
+    def _system_scheme_changed(self, *_):
+        if self.settings.value("theme", "system") == "system" and not self._applying_theme:
+            self.apply_theme("system")
+
+    def apply_theme(self, mode=None):
+        mode = mode or self.settings.value("theme", "system")
+        if mode not in theme.MODES:
+            mode = "system"
+        self._applying_theme = True
+        try:
+            theme.apply(QApplication.instance(), mode)
+        finally:
+            self._applying_theme = False
+        self.theme_actions[mode].setChecked(True)
+        self._apply_styles()
+        for a in self.findChildren(QAction):
+            name = a.property("icon_name")
+            if name:
+                a.setIcon(icon(name))
+        dark = theme.current is theme.DARK
+        self.act_theme_toggle.setIcon(icon("sun" if dark else "moon"))
+        self.act_theme_toggle.setToolTip("Switch to light theme" if dark else "Switch to dark theme")
+        self.find_icon.setIcon(icon("search", theme.current["icon_soft"]))
+        for t in self.tab_list + [self._empty]:
+            t.view.set_canvas_color(theme.current["canvas"])
+        for i in range(self.tabs.count()):
+            self.tabs.setTabIcon(i, icon("page"))
+        self.welcome.restyle()
+        self.thumbs.restyle()
+        self._paint_color_btn()
+        for i in range(self.thumbs.count()):
+            self._queue_thumb(i)
+        self.thumbs.viewport().update()
+
+    def set_dark_pages(self, on):
+        self.dark_pages = bool(on)
+        self.settings.setValue("dark_pages", self.dark_pages)
+        for t in self.tab_list + [self._empty]:
+            t.view.set_dark_pages(self.dark_pages)
+        for i in range(self.thumbs.count()):
+            self._queue_thumb(i)
+
+    def _apply_styles(self):
+        t = theme.current
+        self.setStyleSheet(
+            f"QToolBar {{ background:{t['toolbar']}; border-bottom:1px solid {t['border']}; spacing:2px; padding:3px; }}"
+            f"QToolBar QToolButton {{ padding:3px 5px; border-radius:6px; color:{t['text']}; }}"
+            f"QToolBar QToolButton:hover {{ background:{t['hover']}; }}"
+            f"QToolBar QToolButton:checked {{ background:{t['checked_bg']}; color:{t['checked_fg']}; }}"
+            "QToolBar#toolsToolbar QToolButton { font-size:11px; min-width:44px; }"
+            f"QDockWidget::title {{ padding:6px; background:{t['panel']}; color:{t['text']}; }}"
+            f"QStatusBar {{ background:{t['status']}; border-top:1px solid {t['border']}; color:{t['subtext']}; }}"
+            f"QMenuBar {{ background:{t['toolbar']}; color:{t['text']}; }}"
+            f"QMenuBar::item:selected {{ background:{t['hover']}; }}"
+            f"QMenu {{ background:{t['base']}; color:{t['text']}; border:1px solid {t['border']}; }}"
+            f"QMenu::item:selected {{ background:{t['checked_bg']}; color:{t['text']}; }}"
+            f"QMenu::item:disabled {{ color:{t['icon_disabled']}; }}"
+            f"QMenu::separator {{ height:1px; background:{t['border']}; margin:4px 8px; }}"
+        )
+        self.tabs.setStyleSheet(
+            f"QTabBar::tab {{ padding:6px 10px; min-width:90px; max-width:240px; background:{t['tab_bg']};"
+            f" border:1px solid {t['border']}; border-bottom:none; border-top-left-radius:6px;"
+            f" border-top-right-radius:6px; margin-right:2px; color:{t['subtext']}; }}"
+            f"QTabBar::tab:selected {{ background:{t['tab_sel']}; color:{t['text']}; }}"
+            f"QTabBar::tab:hover:!selected {{ background:{t['tab_hover']}; }}"
+            f"QTabWidget::pane {{ border:none; }}"
+        )
+
     def bring_to_front(self):
         if self.isMinimized():
             self.showNormal()
@@ -377,6 +474,7 @@ class MainWindow(QMainWindow):
         a = QAction(text, self)
         if ic:
             a.setIcon(icon(ic))
+            a.setProperty("icon_name", ic)
         if shortcut:
             a.setShortcut(QKeySequence(shortcut))
         if tip:
@@ -482,6 +580,20 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.dock.toggleViewAction())
         m.addSeparator()
+        tm = m.addMenu("&Theme")
+        self.theme_group = QActionGroup(self)
+        self.theme_actions = {}
+        for mode, label in (("system", "&System (follow Windows)"), ("light", "&Light"), ("dark", "&Dark")):
+            a = tm.addAction(label)
+            a.setCheckable(True)
+            a.triggered.connect(lambda _=False, md=mode: self.set_theme(md))
+            self.theme_group.addAction(a)
+            self.theme_actions[mode] = a
+        self.act_dark_pages = m.addAction("Dark &Pages (night reading)")
+        self.act_dark_pages.setCheckable(True)
+        self.act_dark_pages.setToolTip("Show pages with inverted colours. Display only; the PDF isn't changed.")
+        self.act_dark_pages.toggled.connect(self.set_dark_pages)
+        m.addSeparator()
         m.addActions([self.act_next_tab, self.act_prev_tab])
 
         m = mb.addMenu("&Tools")
@@ -552,18 +664,22 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addActions([self.act_rotate_left, self.act_rotate_right])
         spacer = QWidget()
+        self.act_theme_toggle = QAction(self)
+        self.act_theme_toggle.triggered.connect(
+            lambda: self.set_theme("light" if theme.current is theme.DARK else "dark"))
         spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding, spacer.sizePolicy().verticalPolicy())
         tb.addWidget(spacer)
         self.find_edit = QLineEdit()
         self.find_edit.setPlaceholderText("Find in document  (Ctrl+F)")
         self.find_edit.setClearButtonEnabled(True)
         self.find_edit.setFixedWidth(240)
-        self.find_edit.addAction(icon("search", "#6b7280"), QLineEdit.LeadingPosition)
+        self.find_icon = self.find_edit.addAction(icon("search", theme.current["icon_soft"]), QLineEdit.LeadingPosition)
         self.find_edit.returnPressed.connect(self._find_enter)
         self.find_edit.textChanged.connect(lambda t: (not t) and self.view.search(""))
         tb.addWidget(self.find_edit)
         self.find_label = QLabel("  ")
         tb.addWidget(self.find_label)
+        tb.addAction(self.act_theme_toggle)
         self.addToolBar(Qt.TopToolBarArea, tb)
         self.main_tb = tb
         self.addToolBarBreak()
@@ -611,15 +727,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.TopToolBarArea, tt)
         self.tools_tb = tt
 
-        self.setStyleSheet(
-            "QToolBar { background:#ffffff; border-bottom:1px solid #e5e7eb; spacing:2px; padding:3px; }"
-            "QToolBar QToolButton { padding:3px 5px; border-radius:6px; color:#1f2937; }"
-            "QToolBar QToolButton:hover { background:#eef2ff; }"
-            "QToolBar QToolButton:checked { background:#dbeafe; color:#1d4ed8; }"
-            "QToolBar#toolsToolbar QToolButton { font-size:11px; min-width:44px; }"
-            "QDockWidget::title { padding:6px; background:#f3f4f6; }"
-            "QStatusBar { background:#f9fafb; border-top:1px solid #e5e7eb; }"
-        )
+        self._apply_styles()
 
     def _build_status(self):
         sb = self.statusBar()
@@ -718,7 +826,7 @@ class MainWindow(QMainWindow):
         pm.fill(Qt.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QColor("#9ca3af"))
+        p.setPen(QColor(theme.current["swatch_ring"]))
         p.setBrush(c)
         p.drawEllipse(3, 3, 38, 38)
         p.end()
@@ -772,6 +880,8 @@ class MainWindow(QMainWindow):
             s = min(120 / r.width, 156 / r.height) * self.devicePixelRatioF()
             pix = page.get_pixmap(matrix=fitz.Matrix(s, s), annots=True, alpha=False)
             img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+            if self.dark_pages:
+                img.invertPixels()
             pm = QPixmap.fromImage(img)
             pm.setDevicePixelRatio(self.devicePixelRatioF())
             framed = QPixmap(int(122 * self.devicePixelRatioF()), int(158 * self.devicePixelRatioF()))
@@ -782,7 +892,7 @@ class MainWindow(QMainWindow):
             x, y = (122 - w) / 2, (158 - h) / 2
             p.fillRect(int(x) + 2, int(y) + 2, int(w), int(h), QColor(0, 0, 0, 40))
             p.drawPixmap(int(x), int(y), pm)
-            p.setPen(QColor("#d1d5db"))
+            p.setPen(QColor(theme.current["thumb_frame"]))
             p.drawRect(int(x), int(y), int(w) - 1, int(h) - 1)
             p.end()
             it = self.thumbs.item(i)
@@ -1523,12 +1633,7 @@ def make_app(argv):
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setStyle("Fusion")
-    pal = app.palette()
-    pal.setColor(QPalette.Window, QColor("#f9fafb"))
-    pal.setColor(QPalette.Base, QColor("#ffffff"))
-    pal.setColor(QPalette.Highlight, QColor("#2563eb"))
-    pal.setColor(QPalette.Button, QColor("#ffffff"))
-    app.setPalette(pal)
+    theme.apply(app, app_settings().value("theme", "system"))
     f = app.font()
     f.setFamily("Segoe UI")
     f.setPointSizeF(9.5)

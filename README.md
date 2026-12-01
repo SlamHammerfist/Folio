@@ -43,6 +43,8 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
 - Continuous scrolling, zoom (Ctrl + wheel, Fit width / Fit page), page thumbnails
 - Find text (Ctrl+F, Enter / Shift+Enter to step through matches)
 - Select and copy text, clickable links, password-protected PDFs, printing
+- **Dark mode**: *View → Theme* (System / Light / Dark) or the moon/sun button on the toolbar, plus
+  *View → Dark Pages* to show pages with inverted colours for night reading (display only)
 
 **Edit** (Tools toolbar)
 - **Add Text** – click and type; double-click later to edit, drag to move
@@ -107,6 +109,7 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
 .\.venv\Scripts\python tests\tabs_test.py <out-dir>         # tabs, close prompts, single instance
 .\.venv\Scripts\python tests\updater_test.py <out-dir>      # updater against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py <out-dir> # real in-place update of a staged copy
+.\.venv\Scripts\python tests\theme_test.py <out-dir>        # light / dark / system themes, Dark Pages
 ```
 
 ## Project layout
@@ -119,6 +122,7 @@ folio/document.py       document model, save, undo/redo
 folio/dialogs.py        signature, split, combine, page numbers, watermark, update ... dialogs
 folio/updater.py        release check, download + checksum verification
 folio/update_helper.py  applies an update package and restarts Folio
+folio/theme.py          light / dark colour sets and palette
 folio/icons.py          icons (Windows Segoe Fluent icon font)
 installer/              stage.py (bundle + update package) and folio.iss (Inno Setup)
 ```

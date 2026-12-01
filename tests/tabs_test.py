@@ -17,6 +17,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "."
 os.makedirs(OUT, exist_ok=True)
+os.environ["FOLIO_SETTINGS"] = os.path.join(OUT, "inproc-settings.ini")  # never touch real settings
+os.makedirs(OUT, exist_ok=True)
 results = []
 
 
@@ -207,6 +209,7 @@ def main():
     # ---- single instance: a second launch hands its file to the first process
     env = dict(os.environ)
     env["FOLIO_INSTANCE"] = f"Folio-test-{os.getpid()}"  # never touch the user's running Folio
+    env["FOLIO_SETTINGS"] = os.path.join(OUT, "subprocess-settings.ini")  # ...or their real settings
     main_py = os.path.join(os.path.dirname(__file__), "..", "folio_main.py")
     py = sys.executable
     first = subprocess.Popen([py, main_py, files["alpha"]], env=env)

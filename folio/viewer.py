@@ -248,11 +248,24 @@ class DocumentView(QScrollArea):
         self.setWidget(self.container)
         self.setWidgetResizable(False)
         self.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
-        self.setStyleSheet("QScrollArea, #pageContainer { background: #d1d5db; border: none; }")
+        self.dark_pages = False
+        from . import theme
+        self.set_canvas_color(theme.current["canvas"])
         self.verticalScrollBar().valueChanged.connect(self._on_scroll)
         self.setFocusPolicy(Qt.StrongFocus)
 
         model.changed.connect(self._on_model_changed)
+
+    def set_canvas_color(self, color):
+        self.setStyleSheet(f"QScrollArea, #pageContainer {{ background: {color}; border: none; }}")
+
+    def set_dark_pages(self, on):
+        """Night reading: show pages with inverted colours (display only)."""
+        if bool(on) != self.dark_pages:
+            self.dark_pages = bool(on)
+            self._pix.clear()
+            for w in self.widgets:
+                w.update()
 
     # ------------------------------------------------------------------ build
     @property
@@ -334,6 +347,8 @@ class DocumentView(QScrollArea):
         except Exception:
             return None
         img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+        if self.dark_pages:
+            img.invertPixels()
         pm = QPixmap.fromImage(img)
         pm.setDevicePixelRatio(dpr)
         self._pix[i] = pm

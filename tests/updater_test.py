@@ -13,6 +13,8 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 OUT = sys.argv[1] if len(sys.argv) > 1 else "."
 os.makedirs(OUT, exist_ok=True)
+os.environ["FOLIO_SETTINGS"] = os.path.join(OUT, "inproc-settings.ini")  # never touch real settings
+os.makedirs(OUT, exist_ok=True)
 
 import pymupdf as fitz
 from PySide6.QtCore import QSettings, QStandardPaths

@@ -12,7 +12,7 @@ import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = sys.argv[1] if len(sys.argv) > 1 else "."
+OUT = os.path.normpath(os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "."))
 results = []
 
 
@@ -23,6 +23,7 @@ def check(name, cond, detail=""):
 
 def folio_pids(root):
     """pids of pythonw processes running from this root (via PowerShell)."""
+    root = os.path.normpath(root)
     out = subprocess.run(["powershell", "-NoProfile", "-Command",
                           f"Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like "
                           f"'{root}*' }} | ForEach-Object {{ $_.Id }}"], capture_output=True, text=True).stdout
@@ -54,7 +55,8 @@ def main():
     shutil.copytree(staged, inst)
     open(os.path.join(inst, "unins000.exe"), "wb").close()  # marks it as an installation
     pyw = os.path.join(inst, "runtime", "pythonw.exe")
-    env = dict(os.environ, FOLIO_INSTANCE=f"Folio-apply-test-{os.getpid()}")
+    env = dict(os.environ, FOLIO_INSTANCE=f"Folio-apply-test-{os.getpid()}",
+               FOLIO_SETTINGS=os.path.join(OUT, "apply-settings.ini"))
     env.pop("FOLIO_NO_RELAUNCH", None)
 
     pkg = os.path.join(OUT, "Folio-Update-9.9.9.zip")

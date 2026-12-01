@@ -2,6 +2,8 @@
 import os
 
 from PySide6.QtCore import QPointF, QStandardPaths, Qt
+
+from . import theme
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
@@ -521,7 +523,7 @@ class UpdateDialog(QDialog):
         self.choice = "later"
         lay = QVBoxLayout(self)
         head = QLabel(f"<b style='font-size:15px'>Folio {info.version} is available</b>"
-                      f"<br><span style='color:#4b5563'>You have version {current}.</span>")
+                      f"<br><span style='color:{theme.current['subtext']}'>You have version {current}.</span>")
         lay.addWidget(head)
         notes = QTextBrowser()
         notes.setOpenExternalLinks(True)
@@ -532,7 +534,7 @@ class UpdateDialog(QDialog):
             hint = QLabel("This copy of Folio isn't running from an installation, so the update can't be "
                           "installed automatically. Open the download page to get it.")
             hint.setWordWrap(True)
-            hint.setStyleSheet("color:#6b7280")
+            hint.setStyleSheet(f"color:{theme.current['muted']}")
             lay.addWidget(hint)
         row = QHBoxLayout()
         skip = QPushButton("Skip This Version")

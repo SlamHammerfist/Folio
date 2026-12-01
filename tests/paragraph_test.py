@@ -15,6 +15,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "."
 os.makedirs(OUT, exist_ok=True)
+os.environ["FOLIO_SETTINGS"] = os.path.join(OUT, "inproc-settings.ini")  # never touch real settings
+os.makedirs(OUT, exist_ok=True)
 results = []
 
 PARA = ("Folio lets you change whole paragraphs, not just single lines. When you add or remove "

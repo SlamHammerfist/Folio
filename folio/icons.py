@@ -2,6 +2,8 @@
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap, QTransform
 
+from . import theme
+
 GLYPHS = {
     "open": 0xE8E5,
     "save": 0xE74E,
@@ -50,6 +52,8 @@ GLYPHS = {
     "numbers": 0xF000,
     "watermark": 0xEB42,
     "flatten": 0xE81E,
+    "moon": 0xE708,
+    "sun": 0xE706,
 }
 
 _family = None
@@ -64,7 +68,8 @@ def _font_family():
     return _family
 
 
-def glyph_pixmap(ch, size, color="#1f2937", mirror=False):
+def glyph_pixmap(ch, size, color=None, mirror=False):
+    color = color or theme.current["icon"]
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -81,8 +86,11 @@ def glyph_pixmap(ch, size, color="#1f2937", mirror=False):
     return pm
 
 
-def icon(name, color="#1f2937"):
-    key = (name, color)
+def icon(name, color=None):
+    """Icon in the current theme's colour (or an explicit colour)."""
+    color = color or theme.current["icon"]
+    disabled = theme.current["icon_disabled"]
+    key = (name, color, disabled)
     if key in _cache:
         return _cache[key]
     ic = QIcon()
@@ -91,7 +99,7 @@ def icon(name, color="#1f2937"):
     if ch and _font_family():
         for s in (16, 20, 24, 32, 40, 48):
             ic.addPixmap(glyph_pixmap(ch, s, color, mirror=(name == "rotate_left")))
-            ic.addPixmap(glyph_pixmap(ch, s, "#9ca3af", mirror=(name == "rotate_left")), QIcon.Disabled)
+            ic.addPixmap(glyph_pixmap(ch, s, disabled, mirror=(name == "rotate_left")), QIcon.Disabled)
     _cache[key] = ic
     return ic
 
