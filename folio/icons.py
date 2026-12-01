@@ -59,6 +59,10 @@ GLYPHS = {
     "mark": 0xE73E,
     "fullscreen": 0xE740,
     "sun": 0xE706,
+    "menu": 0xE700,
+    "close": 0xE711,
+    "bookmark": 0xE8A4,
+    "comment": 0xE90A,
 }
 
 _family = None

@@ -6,9 +6,9 @@ import time
 import uuid
 
 import pymupdf as fitz
-from PySide6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QIcon, QImage, QIntValidator, QKeySequence, QPainter, QPalette, QPixmap,
+    QAction, QActionGroup, QColor, QIcon, QImage, QIntValidator, QKeySequence, QPainter, QPalette, QPen, QPixmap,
 )
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (
@@ -23,6 +23,7 @@ from . import dialogs as dlg
 from . import ocr as ocrmod
 from . import session
 from .bookmarks import BookmarkPanel
+from .chrome import FloatPanel, SideTabs, ToolGroupButton, icon_file
 from .searchpanel import SearchPanel
 from .comments import CommentsPanel
 from .viewer import STAMPS
@@ -78,11 +79,7 @@ class ThumbDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.Antialiasing)
         r = option.rect
         selected = bool(option.state & QStyle.State_Selected)
-        if selected:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(theme.current["thumb_sel"]))
-            painter.drawRoundedRect(r.adjusted(3, 2, -3, -2), 8, 8)
-        elif option.state & QStyle.State_MouseOver:
+        if option.state & QStyle.State_MouseOver and not selected:
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(theme.current["thumb_hover"]))
             painter.drawRoundedRect(r.adjusted(3, 2, -3, -2), 8, 8)
@@ -91,8 +88,14 @@ class ThumbDelegate(QStyledItemDelegate):
         if isinstance(ic, QIcon) and not ic.isNull():
             pm = ic.pixmap(self.ICON)
             sz = pm.deviceIndependentSize()
-            painter.drawPixmap(int(r.center().x() - sz.width() / 2 + 1), top, pm)
-        painter.setPen(QColor(theme.current["thumb_sel_text"] if selected else theme.current["thumb_text"]))
+            x = int(r.center().x() - sz.width() / 2 + 1)
+            if selected:  # accent ring around the page
+                pen = QPen(QColor(theme.current["accent"]), 2.5)
+                painter.setPen(pen)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRoundedRect(QRectF(x - 4, top - 4, sz.width() + 8, sz.height() + 8), 5, 5)
+            painter.drawPixmap(x, top, pm)
+        painter.setPen(QColor(theme.current["accent"] if selected else theme.current["thumb_text"]))
         f = painter.font()
         f.setBold(selected)
         painter.setFont(f)
@@ -138,9 +141,10 @@ class Welcome(QWidget):
         self.win = win
         self.buttons = []
         lay = QVBoxLayout(self)
-        lay.setAlignment(Qt.AlignCenter)
+        lay.setSpacing(6)
+        lay.addStretch(2)
         logo = QLabel()
-        logo.setPixmap(app_icon().pixmap(96, 96))
+        logo.setPixmap(app_icon().pixmap(80, 80))
         logo.setAlignment(Qt.AlignCenter)
         title = QLabel(APP_NAME)
         self.title = title
@@ -161,9 +165,9 @@ class Welcome(QWidget):
             self.buttons.append(b)
             row.addWidget(b)
         self.recent = QListWidget()
-        self.recent.setMaximumWidth(520)
-        self.recent.setMinimumWidth(420)
-        self.recent.setMaximumHeight(220)
+        self.recent.setFixedWidth(480)
+        self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.recent.setTextElideMode(Qt.ElideMiddle)
 
         self.recent.itemActivated.connect(lambda it: win.open_path(it.data(Qt.UserRole)))
         self.recent_label = QLabel("Recent files")
@@ -173,16 +177,28 @@ class Welcome(QWidget):
         lay.addLayout(row)
         lay.addWidget(self.recent_label, 0, Qt.AlignHCenter)
         lay.addWidget(self.recent, 0, Qt.AlignHCenter)
+        lay.addStretch(3)
 
     def restyle(self):
         t = theme.current
         self.title.setStyleSheet(f"font-size:28px; font-weight:600; color:{t['text']};")
         self.sub.setStyleSheet(f"color:{t['subtext']}; font-size:14px;")
-        self.recent.setStyleSheet(f"QListWidget {{ border:1px solid {t['border']}; border-radius:8px;"
-                                  f" background:{t['base']}; color:{t['text']}; }} QListWidget::item {{ padding:6px; }}")
+        self.recent.setStyleSheet(f"QListWidget {{ border:1px solid {t['border']}; border-radius:12px; padding:4px;"
+                                  f" background:{t['base']}; color:{t['text']}; outline:none; }}"
+                                  f" QListWidget::item {{ padding:6px 8px; border-radius:8px; }}"
+                                  f" QListWidget::item:hover {{ background:{t['hover']}; }}"
+                                  f" QListWidget::item:selected {{ background:{t['checked_bg']}; color:{t['text']}; }}")
         self.recent_label.setStyleSheet(f"color:{t['muted']}; margin-top:18px;")
-        for b in self.buttons:
-            b.setIcon(icon(b.property("icon_name")))
+        for k, b in enumerate(self.buttons):
+            primary = k == 0
+            b.setIcon(icon(b.property("icon_name"), t["accent_text"] if primary else None))
+            b.setStyleSheet(
+                f"QPushButton {{ background:{t['accent']}; color:{t['accent_text']}; border:none; border-radius:10px;"
+                " padding:8px 18px; font-weight:600; }"
+                f"QPushButton:hover {{ background:{t['checked_fg']}; }}" if primary else
+                f"QPushButton {{ background:{t['base']}; color:{t['text']}; border:1px solid {t['border']};"
+                " border-radius:10px; padding:8px 18px; }"
+                f"QPushButton:hover {{ background:{t['hover']}; }}")
         for k in range(self.recent.count()):
             self.recent.item(k).setIcon(icon("page"))
 
@@ -192,6 +208,7 @@ class Welcome(QWidget):
             it = QListWidgetItem(icon("page"), f"{os.path.basename(p)}    —    {os.path.dirname(p)}")
             it.setData(Qt.UserRole, p)
             self.recent.addItem(it)
+        self.recent.setFixedHeight(min(len(recent), 6) * 36 + 10)
         self.recent.setVisible(bool(recent))
         self.recent_label.setVisible(bool(recent))
 
@@ -285,7 +302,13 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         cl.addWidget(self.scan_banner)
-        cl.addWidget(self.stack, 1)
+        # the document area: the tab stack, with the palette, tool options and page pill floating over it
+        self.doc_area = QWidget()
+        dl = QVBoxLayout(self.doc_area)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.addWidget(self.stack)
+        self.doc_area.installEventFilter(self)
+        cl.addWidget(self.doc_area, 1)
         self.setCentralWidget(central)
 
         self.thumbs = ThumbList(self.reorder_pages)
@@ -293,16 +316,15 @@ class MainWindow(QMainWindow):
         self.thumbs.setContextMenuPolicy(Qt.CustomContextMenu)
         self.thumbs.customContextMenuRequested.connect(self._thumb_menu)
         self.bookmarks = BookmarkPanel(self)
-        self.side = QTabWidget()
-        self.side.setDocumentMode(True)
-        self.side.addTab(self.thumbs, "Pages")
-        self.side.addTab(self.bookmarks, "Bookmarks")
+        self.side = SideTabs()
+        self.side.add_panel(self.thumbs, "Pages", "pages")
+        self.side.add_panel(self.bookmarks, "Bookmarks", "bookmark")
         self.search_panel = SearchPanel(self)
         self.comments = CommentsPanel(self)
-        self.side.addTab(self.search_panel, "Search")
-        self.side.addTab(self.comments, "Comments")
-        self.side.setStyleSheet("QTabBar::tab { padding: 4px 7px; }")  # four tabs fit the sidebar
+        self.side.add_panel(self.search_panel, "Search", "search")
+        self.side.add_panel(self.comments, "Comments", "comment")
         self.dock = QDockWidget("Navigation", self)
+        self.dock.setTitleBarWidget(QWidget())  # the icon rail is enough of a header
         self.dock.setObjectName("pagesDock")
         self.dock.setWidget(self.side)
         self.dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable)
@@ -338,7 +360,7 @@ class MainWindow(QMainWindow):
         geo = self.settings.value("geometry")
         if geo:
             self.restoreGeometry(geo)
-        self.resizeDocks([self.dock], [max(self.dock.width(), 300)], Qt.Horizontal)
+        self.resizeDocks([self.dock], [max(self.dock.width(), 236)], Qt.Horizontal)
         self._on_model_changed(None)
         self.set_tool("select")
 
@@ -385,7 +407,8 @@ class MainWindow(QMainWindow):
         """Create an (empty) tab, wire it up and make it current."""
         tab = Tab(self)
         v = tab.view
-        v.set_canvas_color(theme.current["canvas"])
+        v.set_canvas_color(theme.current["canvas"], theme.current["page_shadow"])
+        v.bottom_pad = 76
         v.set_dark_pages(self.dark_pages)
         for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size", "stamp_kind", "mark_kind"):
             setattr(v, k, self.tool_state[k])
@@ -442,6 +465,7 @@ class MainWindow(QMainWindow):
         self._update_find_ui()
         self._on_model_changed(None)
         self._on_zoom_changed(v.zoom)
+        self._place_overlays()
 
     def close_tab(self, tab=None):
         """Close one tab (asking to save). Returns False if the user cancelled."""
@@ -467,6 +491,8 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentIndex((self.tabs.currentIndex() + delta) % n)
 
     def eventFilter(self, obj, e):
+        if obj is self.doc_area and e.type() in (QEvent.Resize, QEvent.Show):
+            self._queue_place_overlays()
         # middle-click a tab to close it
         if obj is self.tabs.tabBar() and e.type() == QEvent.MouseButtonRelease and e.button() == Qt.MiddleButton:
             idx = obj.tabAt(e.position().toPoint())
@@ -580,8 +606,7 @@ class MainWindow(QMainWindow):
         if on:
             self._pre_fs = {"max": self.isMaximized(), "dock": self.dock.isVisible(),
                             "banner": self.scan_banner.isVisible()}
-            for w in (self.menuBar(), self.main_tb, self.tools_tb, self.statusBar(), self.tabs.tabBar(), self.dock,
-                      self.scan_banner):
+            for w in (self.main_tb, self.statusBar(), self.tabs.tabBar(), self.dock, self.scan_banner):
                 w.hide()
             self.showFullScreen()
             self._fs_hint()
@@ -589,14 +614,15 @@ class MainWindow(QMainWindow):
             if getattr(self, "_fs_label", None) is not None:
                 self._fs_label.hide()
             pre = getattr(self, "_pre_fs", {"max": True, "dock": True, "banner": False})
-            for w in (self.menuBar(), self.main_tb, self.tools_tb, self.statusBar(), self.tabs.tabBar()):
+            for w in (self.main_tb, self.statusBar(), self.tabs.tabBar()):
                 w.show()
             self.dock.setVisible(pre["dock"])
             self.scan_banner.setVisible(pre["banner"])
             self.showMaximized() if pre["max"] else self.showNormal()
         self.act_exit_fullscreen.setEnabled(on)
         self.act_fullscreen.setChecked(on) if self.act_fullscreen.isCheckable() else None
-        QTimer.singleShot(50, lambda: self.view.widgets and self.view._relayout())
+        self._place_overlays()
+        QTimer.singleShot(50, lambda: (self._place_overlays(), self.view.widgets and self.view._relayout()))
 
     def _fs_hint(self):
         hint = getattr(self, "_fs_label", None)
@@ -634,7 +660,8 @@ class MainWindow(QMainWindow):
             name = a.property("icon_name")
             if name:
                 a.setIcon(icon(name))
-        for b in (getattr(self, "layout_btn", None), getattr(self, "find_opts_btn", None)):
+        for b in (getattr(self, "layout_btn", None), getattr(self, "find_opts_btn", None),
+                  getattr(self, "menu_btn", None)):
             if b is not None:
                 b.setIcon(icon(b.property("icon_name")))
         dark = theme.current is theme.DARK
@@ -642,7 +669,7 @@ class MainWindow(QMainWindow):
         self.act_theme_toggle.setToolTip("Switch to light theme" if dark else "Switch to dark theme")
         self.find_icon.setIcon(icon("search", theme.current["icon_soft"]))
         for t in self.tab_list + [self._empty]:
-            t.view.set_canvas_color(theme.current["canvas"])
+            t.view.set_canvas_color(theme.current["canvas"], theme.current["page_shadow"])
         for i in range(self.tabs.count()):
             self.tabs.setTabIcon(i, icon("page"))
         self.welcome.restyle()
@@ -666,29 +693,74 @@ class MainWindow(QMainWindow):
 
     def _apply_styles(self):
         t = theme.current
+        close = icon_file("close", t["icon_soft"])
+        close_hover = icon_file("close", t["text"])
         self.setStyleSheet(
-            f"QToolBar {{ background:{t['toolbar']}; border-bottom:1px solid {t['border']}; spacing:2px; padding:3px; }}"
-            f"QToolBar QToolButton {{ padding:3px 5px; border-radius:6px; color:{t['text']}; }}"
+            f"QMainWindow {{ background:{t['chrome']}; }}"
+            f"QToolBar {{ background:{t['toolbar']}; border:none; spacing:2px; padding:6px 8px 4px 8px; }}"
+            f"QToolBar::separator {{ background:{t['border']}; width:1px; margin:6px 6px; }}"
+            f"QToolBar QToolButton {{ padding:5px; border:none; border-radius:8px; color:{t['text']}; }}"
             f"QToolBar QToolButton:hover {{ background:{t['hover']}; }}"
+            f"QToolBar QToolButton:pressed {{ background:{t['checked_bg']}; }}"
             f"QToolBar QToolButton:checked {{ background:{t['checked_bg']}; color:{t['checked_fg']}; }}"
-            "QToolBar#toolsToolbar QToolButton { font-size:11px; min-width:44px; }"
-            f"QDockWidget::title {{ padding:6px; background:{t['panel']}; color:{t['text']}; }}"
-            f"QStatusBar {{ background:{t['status']}; border-top:1px solid {t['border']}; color:{t['subtext']}; }}"
-            f"QMenuBar {{ background:{t['toolbar']}; color:{t['text']}; }}"
-            f"QMenuBar::item:selected {{ background:{t['hover']}; }}"
-            f"QMenu {{ background:{t['base']}; color:{t['text']}; border:1px solid {t['border']}; }}"
-            f"QMenu::item:selected {{ background:{t['checked_bg']}; color:{t['text']}; }}"
+            "QToolBar QToolButton::menu-indicator { image:none; width:0; }"
+            f"QLabel#appTitle {{ color:{t['text']}; font-size:14px; font-weight:600; padding:0 6px 0 2px; }}"
+            f"QLabel#findLabel {{ color:{t['muted']}; padding-left:4px; }}"
+            f"QLineEdit#findEdit {{ background:{t['input']}; border:1px solid {t['border']}; border-radius:16px;"
+            f" padding:5px 8px; color:{t['text']}; }}"
+            f"QLineEdit#findEdit:focus {{ border:1px solid {t['accent']}; }}"
+            f"QDockWidget {{ background:{t['panel']}; }}"
+            f"QStatusBar {{ background:{t['chrome']}; border:none; color:{t['muted']}; font-size:12px; }}"
+            "QStatusBar::item { border:none; }"
+            "QStatusBar QLabel { padding:2px 10px; }"
+            f"QMenu {{ background:{t['base']}; color:{t['text']}; border:1px solid {t['border']}; padding:5px 4px; }}"
+            "QMenu::item { padding:6px 28px 6px 12px; border-radius:6px; margin:0 2px; }"
+            "QMenu::item:has-icon, QMenu::item:checkable { padding-left:6px; }"
+            f"QMenu::item:selected {{ background:{t['hover']}; color:{t['text']}; }}"
             f"QMenu::item:disabled {{ color:{t['icon_disabled']}; }}"
-            f"QMenu::separator {{ height:1px; background:{t['border']}; margin:4px 8px; }}"
+            f"QMenu::separator {{ height:1px; background:{t['border']}; margin:5px 10px; }}"
+            f"QToolTip {{ background:{t['tooltip_bg']}; color:{t['tooltip_text']}; border:none; padding:5px 8px;"
+            " border-radius:6px; }"
+            f"QScrollBar:vertical {{ background:transparent; width:12px; margin:2px; }}"
+            f"QScrollBar:horizontal {{ background:transparent; height:12px; margin:2px; }}"
+            f"QScrollBar::handle {{ background:{t['scroll']}; border-radius:4px; min-height:30px; min-width:30px; }}"
+            f"QScrollBar::handle:hover {{ background:{t['muted']}; }}"
+            "QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; }"
+            "QScrollBar::add-page, QScrollBar::sub-page { background:transparent; }"
         )
         self.tabs.setStyleSheet(
-            f"QTabBar::tab {{ padding:6px 10px; min-width:90px; max-width:240px; background:{t['tab_bg']};"
-            f" border:1px solid {t['border']}; border-bottom:none; border-top-left-radius:6px;"
-            f" border-top-right-radius:6px; margin-right:2px; color:{t['subtext']}; }}"
-            f"QTabBar::tab:selected {{ background:{t['tab_sel']}; color:{t['text']}; }}"
-            f"QTabBar::tab:hover:!selected {{ background:{t['tab_hover']}; }}"
             f"QTabWidget::pane {{ border:none; }}"
+            f"QTabBar {{ background:{t['chrome']}; }}"
+            f"QTabBar::tab {{ padding:6px 8px 6px 10px; min-width:90px; max-width:240px; background:{t['tab_bg']};"
+            f" border:none; border-radius:8px; margin:2px 2px 6px 2px; color:{t['subtext']}; }}"
+            f"QTabBar::tab:first {{ margin-left:8px; }}"
+            f"QTabBar::tab:selected {{ background:{t['tab_sel']}; color:{t['text']}; border:1px solid {t['border']}; }}"
+            f"QTabBar::tab:hover:!selected {{ background:{t['tab_hover']}; }}"
+            f"QTabBar::close-button {{ image:url({close}); subcontrol-position:right; margin:2px; padding:2px;"
+            " border-radius:4px; width:10px; height:10px; }"
+            f"QTabBar::close-button:hover {{ image:url({close_hover}); background:{t['hover']}; }}"
+            f"QTabBar QToolButton {{ background:{t['chrome']}; border:none; }}"
         )
+        for w in getattr(self, "overlays", ()):
+            w.restyle()
+        if hasattr(self, "page_pill"):
+            line = (f"background:transparent; border:none; border-radius:6px; color:{t['text']};"
+                    f" selection-background-color:{t['accent']};")
+            self.page_pill.setStyleSheet(self.page_pill.styleSheet()
+                                         + f"QLineEdit#pillEdit {{ {line} }} QLineEdit#pillEdit:hover {{ background:{t['hover']}; }}"
+                                         f"QComboBox#pillZoom {{ {line} padding:2px 4px; }}"
+                                         f"QComboBox#pillZoom:hover {{ background:{t['hover']}; }}"
+                                         "QComboBox#pillZoom::drop-down { width:0; border:none; }"
+                                         f"QComboBox#pillZoom QAbstractItemView {{ background:{t['base']}; color:{t['text']};"
+                                         f" border:1px solid {t['border']}; selection-background-color:{t['hover']};"
+                                         f" selection-color:{t['text']}; }}")
+            spin = (f"QDoubleSpinBox {{ background:{t['input']}; border:1px solid {t['border']}; border-radius:6px;"
+                    f" padding:3px 4px; color:{t['text']}; }}")
+            self.tool_opts.setStyleSheet(self.tool_opts.styleSheet() + spin)
+        if hasattr(self, "side"):
+            self.side.restyle()
+        if hasattr(self, "dock"):
+            self.dock.setStyleSheet(f"QDockWidget {{ border:none; }}")
 
     def bring_to_front(self):
         if self.isMinimized():
@@ -822,7 +894,7 @@ class MainWindow(QMainWindow):
         ]
 
     def _build_menus(self):
-        mb = self.menuBar()
+        mb = self.app_menu = QMenu(self)
         m = mb.addMenu("&File")
         m.addActions([self.act_open])
         self.recent_menu = m.addMenu("Open &Recent")
@@ -926,60 +998,46 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(f"&About {APP_NAME}", self.about)
 
+    # palette groups: each becomes one button showing the group's last-used tool
+    TOOL_GROUPS = [["select", "hand"], None, ["text", "edit_text"], ["highlight", "underline", "strike"], ["note"],
+                   ["ink", "rect", "ellipse", "line", "arrow"], None, ["signature", "image"], ["stamp", "mark"],
+                   ["whiteout", "redact"], ["field_text", "field_check"], None, ["crop"]]
+    COLOR_TOOLS = ("text", "highlight", "underline", "strike", "note", "ink", "rect", "ellipse", "line", "arrow",
+                   "mark")
+
     def _build_toolbars(self):
+        # ---- slim top bar: menu, file, history, rotate ... search, theme
         tb = QToolBar("Main")
         tb.setObjectName("mainToolbar")
         tb.setMovable(False)
-        tb.setIconSize(QSize(20, 20))
+        tb.setIconSize(QSize(18, 18))
+        self.menu_btn = QToolButton()
+        self.menu_btn.setObjectName("menuButton")
+        self.menu_btn.setToolTip("Menu (Alt+F)")
+        self.menu_btn.setPopupMode(QToolButton.InstantPopup)
+        self.menu_btn.setProperty("icon_name", "menu")
+        self.menu_btn.setIcon(icon("menu"))
+        self.menu_btn.setMenu(self.app_menu)
+        tb.addWidget(self.menu_btn)
+        show_menu = self._act("Menu", lambda: self.menu_btn.showMenu())
+        show_menu.setShortcuts([QKeySequence("Alt+F"), QKeySequence("F10")])
+        self.app_title = QLabel(APP_NAME)
+        self.app_title.setObjectName("appTitle")
+        tb.addWidget(self.app_title)
+        tb.addSeparator()
         tb.addActions([self.act_open, self.act_save, self.act_print])
         tb.addSeparator()
         tb.addActions([self.act_undo, self.act_redo])
         tb.addSeparator()
-        tb.addAction(self.act_prev)
-        self.page_edit = QLineEdit()
-        self.page_edit.setFixedWidth(46)
-        self.page_edit.setAlignment(Qt.AlignCenter)
-        self.page_edit.setValidator(QIntValidator(1, 999999))
-        self.page_edit.returnPressed.connect(lambda: self.view.go_to_page(int(self.page_edit.text() or 1) - 1))
-        tb.addWidget(self.page_edit)
-        self.page_total = QLabel(" / 0 ")
-        tb.addWidget(self.page_total)
-        tb.addAction(self.act_next)
-        tb.addSeparator()
-        tb.addAction(self.act_zoom_out)
-        self.zoom_box = QComboBox()
-        self.zoom_box.setEditable(True)
-        self.zoom_box.setFixedWidth(100)
-        self.zoom_box.addItems(["Fit width", "Fit page", "50%", "75%", "100%", "125%", "150%", "200%", "300%", "400%"])
-        self.zoom_box.activated.connect(self._zoom_chosen)
-        self.zoom_box.lineEdit().returnPressed.connect(lambda: self._zoom_chosen(-1))
-        tb.addWidget(self.zoom_box)
-        tb.addAction(self.act_zoom_in)
-        tb.addAction(self.act_fit_width)
-        self.layout_btn = QToolButton()
-        self.layout_btn.setToolTip("Page layout")
-        self.layout_btn.setPopupMode(QToolButton.InstantPopup)
-        self.layout_btn.setProperty("icon_name", "pages")
-        self.layout_btn.setIcon(icon("pages"))
-        lmenu = QMenu(self.layout_btn)
-        for a in self.layout_actions.values():
-            lmenu.addAction(a)
-        lmenu.addSeparator()
-        lmenu.addAction(self.act_fullscreen)
-        self.layout_btn.setMenu(lmenu)
-        tb.addWidget(self.layout_btn)
-        tb.addSeparator()
         tb.addActions([self.act_rotate_left, self.act_rotate_right])
         spacer = QWidget()
-        self.act_theme_toggle = QAction(self)
-        self.act_theme_toggle.triggered.connect(
-            lambda: self.set_theme("light" if theme.current is theme.DARK else "dark"))
         spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding, spacer.sizePolicy().verticalPolicy())
         tb.addWidget(spacer)
         self.find_edit = QLineEdit()
-        self.find_edit.setPlaceholderText("Find in document  (Ctrl+F)")
+        self.find_edit.setObjectName("findEdit")
+        self.find_edit.setPlaceholderText("Search  (Ctrl+F)")
         self.find_edit.setClearButtonEnabled(True)
-        self.find_edit.setFixedWidth(240)
+        self.find_edit.setFixedWidth(260)
         self.find_icon = self.find_edit.addAction(icon("search", theme.current["icon_soft"]), QLineEdit.LeadingPosition)
         self.find_edit.returnPressed.connect(self._find_enter)
         self.find_edit.textChanged.connect(self._find_text_changed)
@@ -996,34 +1054,37 @@ class MainWindow(QMainWindow):
         self.find_opts_btn.setMenu(omenu)
         tb.addWidget(self.find_opts_btn)
         self.find_label = QLabel("  ")
+        self.find_label.setObjectName("findLabel")
         self.find_label.setMinimumWidth(64)
         tb.addWidget(self.find_label)
+        tb.addSeparator()
+        self.act_theme_toggle = QAction(self)
+        self.act_theme_toggle.triggered.connect(
+            lambda: self.set_theme("light" if theme.current is theme.DARK else "dark"))
         tb.addAction(self.act_theme_toggle)
         self.addToolBar(Qt.TopToolBarArea, tb)
         self.main_tb = tb
-        self.addToolBarBreak()
 
-        tt = QToolBar("Tools")
-        tt.setObjectName("toolsToolbar")
-        tt.setMovable(False)
-        tt.setIconSize(QSize(22, 22))
-        tt.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-        for t in TOOLS:
-            if t is None:
-                tt.addSeparator()
-            else:
-                tt.addAction(self.tool_actions[t[0]])
-        tt.addSeparator()
-        # properties
-        prop = QWidget()
-        pl = QHBoxLayout(prop)
-        pl.setContentsMargins(6, 0, 6, 0)
-        pl.setSpacing(6)
+        # ---- floating tool palette at the left of the document
+        pal = FloatPanel(self.doc_area, vertical=True)
+        self.palette_buttons = []
+        for group in self.TOOL_GROUPS:
+            if group is None:
+                pal.add_separator()
+                continue
+            menu = self._stamp_menu() if group == ["stamp", "mark"] else None
+            b = ToolGroupButton([self.tool_actions[k] for k in group], menu)
+            pal.lay.addWidget(b)
+            self.palette_buttons.append(b)
+        self.tools_tb = pal
+
+        # ---- floating tool options (colour, width, size) at the top of the document
+        opts = FloatPanel(self.doc_area, radius=10)
+        opts.lay.setSpacing(6)
         self.color_btn = QToolButton()
         self.color_btn.setToolTip("Color for the current tool")
-        self.color_btn.setFixedSize(28, 28)
-        self.color_btn.setIconSize(QSize(22, 22))
-        self.color_btn.setAutoRaise(True)
+        self.color_btn.setFixedSize(30, 30)
+        self.color_btn.setIconSize(QSize(18, 18))
         self.color_btn.clicked.connect(self._pick_color)
         self.width_spin = QDoubleSpinBox()
         self.width_spin.setRange(0.5, 20)
@@ -1036,27 +1097,100 @@ class MainWindow(QMainWindow):
         self.size_spin.setRange(4, 144)
         self.size_spin.setValue(self.view.font_size)
         self.size_spin.setSuffix(" pt")
-        self.size_spin.setToolTip("Font size for Add Text")
+        self.size_spin.setToolTip("Font size")
         self.size_spin.valueChanged.connect(lambda v: self._set_tool_prop("font_size", v))
+        self.opts_label = QLabel("")
         self.width_label = QLabel("Width")
         self.size_label = QLabel("Size")
-        for w in (QLabel("Color"), self.color_btn, self.width_label, self.width_spin, self.size_label, self.size_spin):
-            pl.addWidget(w)
-        tt.addWidget(prop)
-        self.addToolBar(Qt.TopToolBarArea, tt)
-        self._add_kind_menu(tt, "stamp", [(k, k) for k in STAMPS], "stamp_kind")
-        self._add_kind_menu(tt, "mark", [("check", "✓  Check mark"), ("cross", "✗  Cross"), ("dot", "●  Dot"),
-                                         ("date", "Today's date")], "mark_kind")
-        self.tools_tb = tt
+        for sp in (self.width_spin, self.size_spin):
+            sp.setButtonSymbols(QDoubleSpinBox.NoButtons)  # type or use the mouse wheel
+            sp.setAlignment(Qt.AlignCenter)
+            sp.setFixedWidth(68)
+        for w in (self.opts_label, self.color_btn, self.width_label, self.width_spin, self.size_label, self.size_spin):
+            opts.lay.addWidget(w)
+        self.tool_opts = opts
+
+        # ---- floating page / zoom pill at the bottom of the document
+        pill = FloatPanel(self.doc_area, radius=18)
+        pill.lay.setSpacing(1)
+
+        def btn(action):
+            b = QToolButton()
+            b.setDefaultAction(action)
+            b.setIconSize(QSize(16, 16))
+            return b
+        self.page_edit = QLineEdit()
+        self.page_edit.setObjectName("pillEdit")
+        self.page_edit.setFixedWidth(38)
+        self.page_edit.setAlignment(Qt.AlignCenter)
+        self.page_edit.setValidator(QIntValidator(1, 999999))
+        self.page_edit.returnPressed.connect(lambda: self.view.go_to_page(int(self.page_edit.text() or 1) - 1))
+        self.page_total = QLabel(" / 0 ")
+        self.zoom_box = QComboBox()
+        self.zoom_box.setObjectName("pillZoom")
+        self.zoom_box.setEditable(True)
+        self.zoom_box.setFixedWidth(78)
+        self.zoom_box.addItems(["Fit width", "Fit page", "50%", "75%", "100%", "125%", "150%", "200%", "300%", "400%"])
+        self.zoom_box.activated.connect(self._zoom_chosen)
+        self.zoom_box.lineEdit().returnPressed.connect(lambda: self._zoom_chosen(-1))
+        self.zoom_box.lineEdit().setAlignment(Qt.AlignCenter)
+        self.layout_btn = QToolButton()
+        self.layout_btn.setToolTip("Page layout")
+        self.layout_btn.setPopupMode(QToolButton.InstantPopup)
+        self.layout_btn.setProperty("icon_name", "pages")
+        self.layout_btn.setIcon(icon("pages"))
+        self.layout_btn.setIconSize(QSize(16, 16))
+        lmenu = QMenu(self.layout_btn)
+        for a in self.layout_actions.values():
+            lmenu.addAction(a)
+        lmenu.addSeparator()
+        lmenu.addAction(self.act_fullscreen)
+        self.layout_btn.setMenu(lmenu)
+        for w in (btn(self.act_prev), self.page_edit, self.page_total, btn(self.act_next)):
+            pill.lay.addWidget(w)
+        pill.add_separator()
+        for w in (btn(self.act_zoom_out), self.zoom_box, btn(self.act_zoom_in), btn(self.act_fit_width), self.layout_btn):
+            pill.lay.addWidget(w)
+        self.page_pill = pill
+        self.overlays = (self.tools_tb, self.tool_opts, self.page_pill)
 
         self._apply_styles()
 
+    def _place_overlays(self):
+        """Keep the floating palette, tool options and page pill in place over the current document."""
+        on = bool(self.tab_list) and self.model.is_open and not self.isFullScreen()
+        self.tools_tb.setVisible(on)
+        self.page_pill.setVisible(on)
+        self.tool_opts.setVisible(on and self.tool_state["tool"] in self.COLOR_TOOLS)
+        inset = self.tools_tb.sizeHint().width() - 8 if on else 0
+        for t in self.tab_list:
+            t.view.set_left_inset(inset)
+        if not on:
+            return
+        v = self.view
+        top_left = v.mapTo(self.doc_area, QPoint(0, 0))
+        vp = v.viewport()
+        vp_pos = vp.mapTo(self.doc_area, QPoint(0, 0))
+        for w in self.overlays:
+            w.layout().invalidate()
+            w.layout().activate()
+            w.resize(w.sizeHint())
+        self.tools_tb.move(top_left.x() - 6, top_left.y() + 2)
+        cx = vp_pos.x() + vp.width() // 2
+        self.tool_opts.move(cx - self.tool_opts.width() // 2, vp_pos.y() - 2)
+        self.page_pill.move(cx - self.page_pill.width() // 2, vp_pos.y() + vp.height() - self.page_pill.height() + 2)
+        for w in self.overlays:
+            w.raise_()
+
+    def _queue_place_overlays(self):
+        QTimer.singleShot(0, self._place_overlays)
+
     def _build_status(self):
         sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
         self.status_msg = QLabel("")
         sb.addWidget(self.status_msg, 1)
-        self.status_page = QLabel("")
-        sb.addPermanentWidget(self.status_page)
+        self.status_page = QLabel("")  # page and zoom now live in the floating pill
 
     # ============================================================ state sync
     def _on_model_changed(self, pages):
@@ -1071,6 +1205,8 @@ class MainWindow(QMainWindow):
         self.zoom_box.setEnabled(has)
         self.find_edit.setEnabled(has)
         self.tools_tb.setEnabled(has)
+        self._place_overlays()
+        self._queue_place_overlays()
         n = len(self.model)
         self.page_total.setText(f" / {n} ")
         if has:
@@ -1113,6 +1249,7 @@ class MainWindow(QMainWindow):
 
     def _on_zoom_changed(self, z):
         self.zoom_box.setEditText(f"{int(round(z * 100))}%")
+        self._queue_place_overlays()
         self._on_page_changed(self.view.current_page())
 
     def _zoom_chosen(self, _idx):
@@ -1134,10 +1271,13 @@ class MainWindow(QMainWindow):
         if a and not a.isChecked():
             a.setChecked(True)
         self.width_spin.setVisible(tool in ("ink", "rect", "ellipse", "line", "arrow"))
-        self.width_label.setVisible(self.width_spin.isVisible())
+        self.width_label.setVisible(tool in ("ink", "rect", "ellipse", "line", "arrow"))
         self.size_spin.setVisible(tool in ("text", "mark"))
         self.size_label.setVisible(tool in ("text", "mark"))
+        a = self.tool_actions.get(tool)
+        self.opts_label.setText(a.text().replace("&", "") if a else "")
         self._paint_color_btn()
+        self._place_overlays()
 
     def _color_target(self):
         t = self.tool_state["tool"]
@@ -1149,13 +1289,13 @@ class MainWindow(QMainWindow):
 
     def _paint_color_btn(self):
         c = self.tool_state[self._color_target()]
-        pm = QPixmap(44, 44)
+        pm = QPixmap(36, 36)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(QColor(theme.current["swatch_ring"]))
         p.setBrush(c)
-        p.drawEllipse(3, 3, 38, 38)
+        p.drawEllipse(2, 2, 32, 32)
         p.end()
         self.color_btn.setIcon(QIcon(pm))
 
@@ -1251,22 +1391,27 @@ class MainWindow(QMainWindow):
             self._fill_tab_menu(mm, move=True)
         m.exec(self.thumbs.mapToGlobal(pos))
 
-    def _add_kind_menu(self, toolbar, tool, kinds, prop):
-        """Arrow menu on a tool button to choose which stamp / mark it places."""
-        btn = toolbar.widgetForAction(self.tool_actions[tool])
-        if btn is None:
-            return
-        menu = QMenu(btn)
-        group = QActionGroup(menu)
-        for key, label in kinds:
-            a = menu.addAction(label)
-            a.setCheckable(True)
-            a.setChecked(key == self.tool_state[prop])
-            group.addAction(a)
-            a.triggered.connect(lambda _=False, k=key: (self._set_tool_prop(prop, k), self.set_tool(tool),
-                                                         self.tool_actions[tool].setChecked(True)))
-        btn.setMenu(menu)
-        btn.setPopupMode(QToolButton.MenuButtonPopup)
+    def _stamp_menu(self):
+        """Menu of the stamp + mark palette button: choose which stamp or mark to place."""
+        menu = QMenu(self)
+
+        def section(title, tool, kinds, prop):
+            if menu.actions():
+                menu.addSeparator()
+            head = menu.addAction(title)
+            head.setEnabled(False)
+            group = QActionGroup(menu)
+            for key, label in kinds:
+                a = menu.addAction(label)
+                a.setCheckable(True)
+                a.setChecked(key == self.tool_state[prop])
+                group.addAction(a)
+                a.triggered.connect(lambda _=False, k=key: (self._set_tool_prop(prop, k), self.set_tool(tool),
+                                                             self.tool_actions[tool].setChecked(True)))
+        section("Stamps", "stamp", [(k, k) for k in STAMPS], "stamp_kind")
+        section("Marks", "mark", [("check", "✓  Check mark"), ("cross", "✗  Cross"), ("dot", "●  Dot"),
+                                  ("date", "Today's date")], "mark_kind")
+        return menu
 
     def _fill_tab_menu(self, menu, move):
         menu.clear()

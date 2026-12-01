@@ -20,7 +20,7 @@ pick **Folio** → tick *Always*.
 ## Updates
 
 Folio checks GitHub for a new release every time it starts and every 6 hours while it's open (turn it
-off under *Help → Check for Updates Automatically*, or check any time with *Help → Check for Updates*).
+off under *☰ → Help → Check for Updates Automatically*, or check any time with *☰ → Help → Check for Updates*).
 The check reads the latest release's small `update.json` download, which isn't subject to GitHub's
 limit on anonymous API requests; the API is used only to fetch release notes when there is an update. When one is available it shows the
 release notes and offers **Download and Install**, **Remind Me Later** or **Skip This Version**.
@@ -42,23 +42,28 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
   (tick "Don't ask again" to always close all)
 - Double-clicking PDFs in Explorer opens them as tabs in the running Folio window
 
+**Look**
+- A clean, modern window: one slim top bar, a **floating tool palette** beside the page, a floating
+  page / zoom pill at the bottom, an icon sidebar (Pages, Bookmarks, Search, Comments) and soft page shadows
+- All menus live behind the ☰ button at the top left (or Alt+F / F10); every keyboard shortcut works as before
+
 **Read**
 - Page layouts: Single Page, Continuous, Two Pages, Two Pages with the cover separate; zoom
   (Ctrl + wheel, Fit width / Fit page); page thumbnails; **full screen** with F11
 - **Bookmarks** panel: the document's table of contents as a tree; click to jump; add, rename, delete
   and drag to reorder (saved in the PDF, undoable)
 - Reopens each PDF at the page and zoom you left it, and reopens your last tabs on start-up
-  (*View → Reopen Tabs from Last Time*)
+  (*☰ → View → Reopen Tabs from Last Time*)
 - **Crash safety**: recovery copies of unsaved work (offered back after an unexpected exit), and an
-  error log (*Help → Open Log Folder*)
+  error log (*☰ → Help → Open Log Folder*)
 - Find text (Ctrl+F) with Next / Previous buttons and a match counter; F3 / Shift+F3 or Enter / Shift+Enter
   step through matches; **Match case** and **Whole words** options; a **Search** sidebar tab lists every
   match with its surrounding text; phrases are found across line breaks
 - Select and copy text, clickable links, password-protected PDFs, printing
-- **Dark mode**: *View → Theme* (System / Light / Dark) or the moon/sun button on the toolbar, plus
-  *View → Dark Pages* to show pages with inverted colours for night reading (display only)
+- **Dark mode**: *☰ → View → Theme* (System / Light / Dark) or the moon/sun button in the top bar, plus
+  *☰ → View → Dark Pages* to show pages with inverted colours for night reading (display only)
 
-**Edit** (Tools toolbar)
+**Edit** (floating tool palette: related tools share a button; click the active one again, or hold it, to switch)
 - **Add Text** – click and type; double-click later to edit, drag to move
 - **Edit Text** – click any paragraph to edit it as a whole. Formatting is kept: bold, italic,
   colours, sizes and the PDF's own fonts (re-used when they contain the characters you type, otherwise
@@ -66,7 +71,7 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
   bold / italic / underline. Text re-wraps in its column; line breaks are kept; Enter adds a line,
   Ctrl+Enter or clicking outside finishes, Esc cancels
 - Highlight, underline, strikethrough, sticky notes
-- Freehand drawing, boxes, ellipses, lines, arrows (colour + width in the toolbar)
+- Freehand drawing, boxes, ellipses, lines, arrows (colour + width in the floating tool options bar)
 - Images and a saved **signature** (draw, type or load an image once, reuse it)
 - **Whiteout** and **Redact** (both truly remove the text underneath)
 - **Stamps** (Approved, Draft, Confidential, Received with date, ...) and quick **marks** (✓ ✗ ● date)

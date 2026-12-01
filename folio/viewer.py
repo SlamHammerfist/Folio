@@ -266,6 +266,35 @@ class PageWidget(QWidget):
         self.view.on_context_menu(self, e)
 
 
+class PageContainer(QWidget):
+    """Holds the page widgets; paints the canvas and a soft shadow under each page."""
+
+    def __init__(self, view):
+        super().__init__()
+        self.view = view
+        self.bg = QColor("#e5e7eb")
+        self.shadow = 40
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(e.rect(), self.bg)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        clip = e.rect().adjusted(-12, -12, 12, 12)
+        for w in self.view.widgets:
+            if not w.isVisible() or not w.geometry().intersects(clip):
+                continue
+            r = QRectF(w.geometry())
+            for k in range(8, 0, -1):
+                a = int(self.shadow * (1 - k / 9) ** 2 / 3)
+                if a <= 0:
+                    continue
+                p.setBrush(QColor(0, 0, 0, a))
+                g = k * 0.9
+                p.drawRoundedRect(r.adjusted(-g, -g + 2, g, g + 2), 2 + g, 2 + g)
+        p.end()
+
+
 class DocumentView(QScrollArea):
     page_changed = Signal(int)
     zoom_changed = Signal(float)
@@ -306,8 +335,9 @@ class DocumentView(QScrollArea):
         self.editor = None
         self._current_page = 0
 
-        self.container = QWidget()
+        self.container = PageContainer(self)
         self.container.setObjectName("pageContainer")
+        self.bottom_pad = MARGIN   # room below the last page (the floating page pill sits there)
         self.layout_mode = "continuous"
         self._rows = []        # [[page, ...], ...] in display order
         self._row_tops = []    # y of each displayed row
@@ -324,8 +354,17 @@ class DocumentView(QScrollArea):
 
         model.changed.connect(self._on_model_changed)
 
-    def set_canvas_color(self, color):
-        self.setStyleSheet(f"QScrollArea, #pageContainer {{ background: {color}; border: none; }}")
+    def set_canvas_color(self, color, shadow=None):
+        self.setStyleSheet(f"QScrollArea {{ background: {color}; border: none; }}")
+        self.container.bg = QColor(color)
+        if shadow is not None:
+            self.container.shadow = shadow
+        self.container.update()
+
+    def set_left_inset(self, px):
+        """Keep a strip on the left free of pages (the floating tool palette sits there)."""
+        if self.viewportMargins().left() != px:
+            self.setViewportMargins(px, 0, 0, 0)
 
     def set_dark_pages(self, on):
         """Night reading: show pages with inverted colours (display only)."""
@@ -472,7 +511,8 @@ class DocumentView(QScrollArea):
             y += h + PAGE_GAP
         for i, w in enumerate(self.widgets):
             w.setVisible(i in visible)
-        self.container.resize(int(cw), int(max(y - PAGE_GAP + MARGIN, 10)))
+        self.container.resize(int(cw), int(max(y - PAGE_GAP + self.bottom_pad, 10)))
+        self.container.update()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -617,7 +657,7 @@ class DocumentView(QScrollArea):
         width = sum(self.infos[i][0] for i in row)
         height = max(self.infos[i][1] for i in row)
         zw = (self.viewport().width() - 2 * MARGIN - PAGE_GAP * (len(row) - 1) - 4) / width
-        zh = (self.viewport().height() - 2 * MARGIN) / height
+        zh = (self.viewport().height() - MARGIN - self.bottom_pad) / height
         self.set_zoom(min(zw, zh))
         self.go_to_page(self.current_page())
 

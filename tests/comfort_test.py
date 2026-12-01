@@ -129,14 +129,14 @@ def main():
     dock_before = win.dock.isVisible()
     win.set_full_screen(True)
     QApplication.processEvents()
-    chrome = [w.isVisible() for w in (win.menuBar(), win.main_tb, win.tools_tb, win.statusBar(), win.dock)]
+    chrome = [w.isVisible() for w in (win.main_tb, win.tools_tb, win.page_pill, win.statusBar(), win.dock)]
     check("full screen hides menus, toolbars, sidebar and status bar", win.isFullScreen() and not any(chrome), str(chrome))
     check("hint shown", win._fs_label.isVisible())
     QTest.keyClick(win.view, Qt.Key_Escape)
     QApplication.processEvents()
     check("Esc leaves full screen", not win.isFullScreen())
     check("hint disappears with it", not win._fs_label.isVisible())
-    check("everything comes back as it was", win.menuBar().isVisible() and win.main_tb.isVisible()
+    check("everything comes back as it was", win.page_pill.isVisible() and win.main_tb.isVisible()
           and win.tools_tb.isVisible() and win.statusBar().isVisible() and win.dock.isVisible() == dock_before)
     QTest.keyClick(win.view, Qt.Key_Escape)
     check("Esc outside full screen still resets the tool", win.view.tool == "select")
