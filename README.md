@@ -41,7 +41,8 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
 - Double-clicking PDFs in Explorer opens them as tabs in the running Folio window
 
 **Read**
-- Continuous scrolling, zoom (Ctrl + wheel, Fit width / Fit page), page thumbnails
+- Page layouts: Single Page, Continuous, Two Pages, Two Pages with the cover separate; zoom
+  (Ctrl + wheel, Fit width / Fit page); page thumbnails; **full screen** with F11
 - **Bookmarks** panel: the document's table of contents as a tree; click to jump; add, rename, delete
   and drag to reorder (saved in the PDF, undoable)
 - Reopens each PDF at the page and zoom you left it, and reopens your last tabs on start-up
@@ -49,7 +50,8 @@ bundled runtime (Python, Qt or PyMuPDF) fall back to the full, checksum-verified
 - **Crash safety**: recovery copies of unsaved work (offered back after an unexpected exit), and an
   error log (*Help → Open Log Folder*)
 - Find text (Ctrl+F) with Next / Previous buttons and a match counter; F3 / Shift+F3 or Enter / Shift+Enter
-  step through matches
+  step through matches; **Match case** and **Whole words** options; a **Search** sidebar tab lists every
+  match with its surrounding text; phrases are found across line breaks
 - Select and copy text, clickable links, password-protected PDFs, printing
 - **Dark mode**: *View → Theme* (System / Light / Dark) or the moon/sun button on the toolbar, plus
   *View → Dark Pages* to show pages with inverted colours for night reading (display only)
@@ -127,6 +129,7 @@ shortcuts start Folio through it. `installer\stage.py` assembles that bundle.
 .\.venv\Scripts\python tests\find_test.py <out-dir>         # find next / previous, F3, counter
 .\.venv\Scripts\python tests\patch_test.py <out-dir>        # slim patch updates (needs a fresh build)
 .\.venv\Scripts\python tests\basics_test.py <out-dir>       # bookmarks, remembered place/tabs, crash recovery
+.\.venv\Scripts\python tests\comfort_test.py <out-dir>      # page layouts, full screen, search options/results
 ```
 
 ## Project layout
@@ -142,6 +145,7 @@ folio/update_helper.py  applies an update package and restarts Folio
 folio/theme.py          light / dark colour sets and palette
 folio/ocr.py            OCR: recognise scanned pages, write the invisible text layer
 folio/bookmarks.py      Bookmarks panel (PDF outline)
+folio/searchpanel.py    Search results panel
 folio/session.py        error log, unexpected-exit detection, recovery copies
 tessdata/               Tesseract English language data (Apache-2.0)
 folio/icons.py          icons (Windows Segoe Fluent icon font)

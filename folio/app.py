@@ -23,11 +23,15 @@ from . import dialogs as dlg
 from . import ocr as ocrmod
 from . import session
 from .bookmarks import BookmarkPanel
+from .searchpanel import SearchPanel
 from . import theme
 from .document import Document
 from .icons import app_icon, icon
 from .viewer import DocumentView, rgb
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
+
+LAYOUT_LABELS = {"single": "&Single Page", "continuous": "&Continuous", "two": "&Two Pages",
+                 "two_cover": "Two Pages, &Cover Separate"}
 
 TOOLS = [
     # (key, label, tooltip, shortcut)
@@ -286,6 +290,8 @@ class MainWindow(QMainWindow):
         self.side.setDocumentMode(True)
         self.side.addTab(self.thumbs, "Pages")
         self.side.addTab(self.bookmarks, "Bookmarks")
+        self.search_panel = SearchPanel(self)
+        self.side.addTab(self.search_panel, "Search")
         self.dock = QDockWidget("Navigation", self)
         self.dock.setObjectName("pagesDock")
         self.dock.setWidget(self.side)
@@ -380,6 +386,7 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(idx)
         self.tabs.blockSignals(False)
         v.set_tool(self.tool_state["tool"])
+        v.set_layout_mode(self.settings.value("page_layout", "continuous"))
         self._last_find = None  # the previous tab's matches don't apply here
         self._update_find_ui()
         return tab
@@ -415,6 +422,7 @@ class MainWindow(QMainWindow):
             for k in ("pen_color", "highlight_color", "text_color", "stroke_width", "font_size"):
                 setattr(v, k, self.tool_state[k])
         self._last_find = None
+        self.search_panel.clear()
         self._update_find_ui()
         self._on_model_changed(None)
         self._on_zoom_changed(v.zoom)
@@ -535,6 +543,57 @@ class MainWindow(QMainWindow):
                 f"Recognized text on {done} page(s). You can now search, select and copy it."
             self.status_msg.setText(note + " (Undo removes it.)")
 
+    # =========================================================== page layout
+    def set_page_layout(self, mode):
+        self.settings.setValue("page_layout", mode)
+        if mode in self.layout_actions:
+            self.layout_actions[mode].setChecked(True)
+        for t in self.tab_list + [self._empty]:
+            t.view.set_layout_mode(mode)
+        v = self.view
+        if v.widgets:  # fit the new layout to the window
+            v.fit_page() if mode == "single" else v.fit_width()
+        self.status_msg.setText({"single": "Single page: the mouse wheel turns pages at the top and bottom.",
+                                 "continuous": "Continuous scrolling.", "two": "Two pages side by side.",
+                                 "two_cover": "Two pages side by side, with the cover page on its own."}[mode])
+
+    def set_full_screen(self, on):
+        """Full screen reading: only the pages. Esc or F11 to leave."""
+        if on == self.isFullScreen():
+            return
+        if on:
+            self._pre_fs = {"max": self.isMaximized(), "dock": self.dock.isVisible(),
+                            "banner": self.scan_banner.isVisible()}
+            for w in (self.menuBar(), self.main_tb, self.tools_tb, self.statusBar(), self.tabs.tabBar(), self.dock,
+                      self.scan_banner):
+                w.hide()
+            self.showFullScreen()
+            self._fs_hint()
+        else:
+            if getattr(self, "_fs_label", None) is not None:
+                self._fs_label.hide()
+            pre = getattr(self, "_pre_fs", {"max": True, "dock": True, "banner": False})
+            for w in (self.menuBar(), self.main_tb, self.tools_tb, self.statusBar(), self.tabs.tabBar()):
+                w.show()
+            self.dock.setVisible(pre["dock"])
+            self.scan_banner.setVisible(pre["banner"])
+            self.showMaximized() if pre["max"] else self.showNormal()
+        self.act_exit_fullscreen.setEnabled(on)
+        self.act_fullscreen.setChecked(on) if self.act_fullscreen.isCheckable() else None
+        QTimer.singleShot(50, lambda: self.view.widgets and self.view._relayout())
+
+    def _fs_hint(self):
+        hint = getattr(self, "_fs_label", None)
+        if hint is None:
+            hint = QLabel("Full screen  ·  press Esc or F11 to exit", self)
+            hint.setStyleSheet("background: rgba(20,20,24,210); color: white; padding: 8px 16px; border-radius: 8px;")
+            self._fs_label = hint
+        hint.adjustSize()
+        hint.move((self.width() - hint.width()) // 2, 24)
+        hint.raise_()
+        hint.show()
+        QTimer.singleShot(2500, hint.hide)
+
     # ================================================================= theme
     def set_theme(self, mode):
         self.settings.setValue("theme", mode)
@@ -559,6 +618,9 @@ class MainWindow(QMainWindow):
             name = a.property("icon_name")
             if name:
                 a.setIcon(icon(name))
+        for b in (getattr(self, "layout_btn", None), getattr(self, "find_opts_btn", None)):
+            if b is not None:
+                b.setIcon(icon(b.property("icon_name")))
         dark = theme.current is theme.DARK
         self.act_theme_toggle.setIcon(icon("sun" if dark else "moon"))
         self.act_theme_toggle.setToolTip("Switch to light theme" if dark else "Switch to dark theme")
@@ -570,6 +632,7 @@ class MainWindow(QMainWindow):
         self.welcome.restyle()
         self.thumbs.restyle()
         self.bookmarks.restyle()
+        self.search_panel.restyle()
         self.scan_banner.restyle()
         self._paint_color_btn()
         for i in range(self.thumbs.count()):
@@ -668,6 +731,25 @@ class MainWindow(QMainWindow):
         self.act_find_prev = A("Find Pre&vious", lambda: self.find_step(-1), "Shift+F3", "prev",
                                "Previous match (Shift+F3)")
         self.act_find_next.setEnabled(False)
+        self.act_match_case = A("Match &Case", lambda: self._search_options_changed(), None, None,
+                                "Only find text with the same upper/lower case", checkable=True)
+        self.act_whole_words = A("&Whole Words Only", lambda: self._search_options_changed(), None, None,
+                                 "Don't match inside longer words", checkable=True)
+        self.act_match_case.setChecked(self.settings.value("find_case", False, bool))
+        self.act_whole_words.setChecked(self.settings.value("find_whole", False, bool))
+        self.act_fullscreen = A("&Full Screen", lambda: self.set_full_screen(not self.isFullScreen()), "F11",
+                                "fullscreen", "Full screen reading (F11)")
+        self.act_exit_fullscreen = A("Exit Full Screen", lambda: self.set_full_screen(False), "Esc")
+        self.act_exit_fullscreen.setEnabled(False)
+        self.layout_group = QActionGroup(self)
+        self.layout_actions = {}
+        for mode, label in LAYOUT_LABELS.items():
+            a = A(label, None, None, None, None, checkable=True)
+            a.triggered.connect(lambda _=False, md=mode: self.set_page_layout(md))
+            self.layout_group.addAction(a)
+            self.layout_actions[mode] = a
+        cur_layout = self.settings.value("page_layout", "continuous")
+        self.layout_actions.get(cur_layout, self.layout_actions["continuous"]).setChecked(True)
         self.act_find_prev.setEnabled(False)
         self.act_signature = A("Change Saved Signature...", lambda: self.get_signature(force=True))
 
@@ -735,7 +817,10 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.act_copy, self.act_delete_annot])
         m.addSeparator()
-        m.addActions([self.act_find, self.act_find_next, self.act_find_prev, self.act_signature])
+        m.addActions([self.act_find, self.act_find_next, self.act_find_prev])
+        m.addActions([self.act_match_case, self.act_whole_words])
+        m.addSeparator()
+        m.addAction(self.act_signature)
 
         m = mb.addMenu("&View")
         m.addActions([self.act_zoom_in, self.act_zoom_out, self.act_actual, self.act_fit_width, self.act_fit_page])
@@ -743,6 +828,11 @@ class MainWindow(QMainWindow):
         m.addActions([self.act_prev, self.act_next])
         m.addSeparator()
         m.addAction(self.dock.toggleViewAction())
+        lm = m.addMenu("Page &Layout")
+        for a in self.layout_actions.values():
+            lm.addAction(a)
+        m.addAction(self.act_fullscreen)
+        m.addSeparator()
         self.act_restore_session = m.addAction("Reopen Tabs from Last Time")
         self.act_restore_session.setCheckable(True)
         self.act_restore_session.setChecked(self.settings.value("restore_session", True, bool))
@@ -832,6 +922,18 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.zoom_box)
         tb.addAction(self.act_zoom_in)
         tb.addAction(self.act_fit_width)
+        self.layout_btn = QToolButton()
+        self.layout_btn.setToolTip("Page layout")
+        self.layout_btn.setPopupMode(QToolButton.InstantPopup)
+        self.layout_btn.setProperty("icon_name", "pages")
+        self.layout_btn.setIcon(icon("pages"))
+        lmenu = QMenu(self.layout_btn)
+        for a in self.layout_actions.values():
+            lmenu.addAction(a)
+        lmenu.addSeparator()
+        lmenu.addAction(self.act_fullscreen)
+        self.layout_btn.setMenu(lmenu)
+        tb.addWidget(self.layout_btn)
         tb.addSeparator()
         tb.addActions([self.act_rotate_left, self.act_rotate_right])
         spacer = QWidget()
@@ -850,6 +952,15 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.find_edit)
         tb.addAction(self.act_find_prev)
         tb.addAction(self.act_find_next)
+        self.find_opts_btn = QToolButton()
+        self.find_opts_btn.setToolTip("Search options")
+        self.find_opts_btn.setPopupMode(QToolButton.InstantPopup)
+        self.find_opts_btn.setProperty("icon_name", "options")
+        self.find_opts_btn.setIcon(icon("options"))
+        omenu = QMenu(self.find_opts_btn)
+        omenu.addActions([self.act_match_case, self.act_whole_words])
+        self.find_opts_btn.setMenu(omenu)
+        tb.addWidget(self.find_opts_btn)
         self.find_label = QLabel("  ")
         self.find_label.setMinimumWidth(64)
         tb.addWidget(self.find_label)
@@ -1588,11 +1699,13 @@ class MainWindow(QMainWindow):
         if not text or not self.model.is_open:
             self.focus_find()
             return
-        if self.view.search_hits and getattr(self, "_last_find", None) == text:
+        key = self._find_key()
+        if self.view.search_hits and getattr(self, "_last_find", None) == key:
             self.view.search_step(delta)
         else:
-            count = self.view.search(text)
-            self._last_find = text
+            count = self.view.search(text, self.act_match_case.isChecked(), self.act_whole_words.isChecked())
+            self._last_find = key
+            self._show_search_results(text)
             if count and delta < 0:
                 self.view.search_step(-1)  # Shift+F3 on a fresh search starts from the previous match
             if not count:
@@ -1600,18 +1713,40 @@ class MainWindow(QMainWindow):
                 if ocrmod.looks_scanned(self.model.doc):
                     hint = "  This document looks scanned: use Prepare > Recognize Text (OCR) to make it searchable."
                 self.status_msg.setText(f"No matches for “{text}”." + hint)
+        self.search_panel.select(self.view.search_index)
         self._update_find_ui()
+
+    def _find_key(self):
+        return (self.find_edit.text(), self.act_match_case.isChecked(), self.act_whole_words.isChecked())
+
+    def _search_options_changed(self):
+        self.settings.setValue("find_case", self.act_match_case.isChecked())
+        self.settings.setValue("find_whole", self.act_whole_words.isChecked())
+        if self.find_edit.text() and getattr(self, "_last_find", None) is not None:
+            self._last_find = None
+            self.find_step(1)  # re-run the current search with the new options
+        self._update_find_ui()
+
+    def _show_search_results(self, text):
+        opts = [n for n, a in (("match case", self.act_match_case), ("whole words", self.act_whole_words))
+                if a.isChecked()]
+        v = self.view
+        self.search_panel.show_results((text, f" ({', '.join(opts)})" if opts else "", list(v.search_hits),
+                                        list(v.search_context)))
+        if v.search_hits and self.dock.isVisible():
+            self.side.setCurrentWidget(self.search_panel)
 
     def _find_text_changed(self, text):
         if not text:
             self.view.search("")
             self._last_find = None
+            self.search_panel.clear()
         self._update_find_ui()
 
     def _update_find_ui(self):
         """Match counter and the enabled state of Next/Previous."""
         text = self.find_edit.text()
-        current = text and getattr(self, "_last_find", None) == text
+        current = text and getattr(self, "_last_find", None) == self._find_key()
         n = len(self.view.search_hits) if current else 0
         if current:
             self.find_label.setText(f"  {self.view.search_index + 1} of {n}  " if n else "  No matches  ")

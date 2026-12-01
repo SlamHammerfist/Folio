@@ -53,6 +53,8 @@ GLYPHS = {
     "watermark": 0xEB42,
     "flatten": 0xE81E,
     "moon": 0xE708,
+    "options": 0xE713,
+    "fullscreen": 0xE740,
     "sun": 0xE706,
 }
 

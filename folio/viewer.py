@@ -1,5 +1,6 @@
 """Continuous-scroll PDF page view with annotation / editing tools."""
 import math
+import re
 from collections import OrderedDict
 
 import pymupdf as fitz
@@ -15,6 +16,8 @@ from PySide6.QtWidgets import (
 )
 
 PAGE_GAP = 14
+MARGIN = 24
+LAYOUTS = ("single", "continuous", "two", "two_cover")
 MIN_ZOOM, MAX_ZOOM = 0.1, 8.0
 
 TOOL_HINTS = {
@@ -235,17 +238,22 @@ class DocumentView(QScrollArea):
         self._drag = None
         self.text_sel = None         # (page, lo, hi)
         self.selected_annot = None   # (page, xref)
-        self.search_hits = []        # [(page, Rect)]
+        self.search_hits = []        # [(page, Rect)] - first line of each match
+        self.search_rects = []       # [[Rect, ...]] - every line of each match
+        self.search_context = []     # [(before, match, after)]
         self.search_index = -1
+        self._tindex = {}            # page -> (text, [char bbox or None])
         self.editor = None
         self._current_page = 0
 
         self.container = QWidget()
         self.container.setObjectName("pageContainer")
-        self.layout_ = QVBoxLayout(self.container)
-        self.layout_.setSpacing(PAGE_GAP)
-        self.layout_.setContentsMargins(24, 24, 24, 24)
+        self.layout_mode = "continuous"
+        self._rows = []        # [[page, ...], ...] in display order
+        self._row_tops = []    # y of each displayed row
+        self._wheel_accum = 0
         self.setWidget(self.container)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)  # stable width for centring
         self.setWidgetResizable(False)
         self.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.dark_pages = False
@@ -291,6 +299,8 @@ class DocumentView(QScrollArea):
         self.text_sel = None
         self.selected_annot = None
         self.search_hits = []
+        self.search_rects = []
+        self.search_context = []
         self.search_index = -1
         if self.doc is None:
             self.container.resize(10, 10)
@@ -300,7 +310,7 @@ class DocumentView(QScrollArea):
             self.infos.append((r.width, r.height, page.rotation_matrix, page.derotation_matrix, page.rotation))
             pw = PageWidget(self, i)
             self.widgets.append(pw)
-            self.layout_.addWidget(pw, 0, Qt.AlignHCenter)
+            pw.setParent(self.container)
             pw.show()  # children added to a visible parent stay hidden until shown
         self._apply_sizes()
         if self.widgets:
@@ -313,6 +323,7 @@ class DocumentView(QScrollArea):
         self._annots.clear()
         self._fields.clear()
         self._links.clear()
+        self._tindex.clear()
 
     def refresh_page(self, i):
         if not (0 <= i < len(self.widgets)):
@@ -321,7 +332,7 @@ class DocumentView(QScrollArea):
         r = page.rect
         old = self.infos[i]
         self.infos[i] = (r.width, r.height, page.rotation_matrix, page.derotation_matrix, page.rotation)
-        for c in (self._pix, self._words, self._annots, self._fields, self._links):
+        for c in (self._pix, self._words, self._annots, self._fields, self._links, self._tindex):
             c.pop(i, None)
         if (old[0], old[1]) != (r.width, r.height):
             self._apply_sizes()
@@ -330,8 +341,83 @@ class DocumentView(QScrollArea):
     def _apply_sizes(self):
         for pw, info in zip(self.widgets, self.infos):
             pw.setFixedSize(max(1, int(info[0] * self.zoom)), max(1, int(info[1] * self.zoom)))
-        self.layout_.activate()
-        self.container.adjustSize()
+        self._relayout()
+
+    # ------------------------------------------------------------ page layout
+    def rows(self):
+        """Pages grouped into display rows for the current layout."""
+        n = len(self.widgets)
+        if self.layout_mode in ("two", "two_cover"):
+            out, k = [], 0
+            if self.layout_mode == "two_cover" and n:
+                out.append([0])
+                k = 1
+            while k < n:
+                out.append(list(range(k, min(k + 2, n))))
+                k += 2
+            return out
+        return [[i] for i in range(n)]
+
+    def row_of(self, i):
+        for r, row in enumerate(self._rows):
+            if i in row:
+                return r
+        return 0
+
+    def set_layout_mode(self, mode):
+        if mode not in LAYOUTS or mode == self.layout_mode:
+            return
+        keep = self.current_page()
+        self.layout_mode = mode
+        self._relayout()
+        if self.widgets:
+            self.go_to_page(keep)
+
+    def _relayout(self):
+        """Position every page widget for the current layout and zoom."""
+        self._rows = self.rows()
+        two = self.layout_mode in ("two", "two_cover")
+        vw = self.viewport().width()
+        widths = [sum(self.widgets[i].width() for i in row) + PAGE_GAP * (len(row) - 1) for row in self._rows]
+        if two:  # pages meet at the centre line, so reserve room for two of the widest page
+            half = max((w.width() for w in self.widgets), default=0)
+            content_w = 2 * half + PAGE_GAP + 2 * MARGIN
+        else:
+            content_w = max(widths, default=0) + 2 * MARGIN
+        cw = max(content_w, vw)
+        shown = range(len(self._rows))
+        if self.layout_mode == "single" and self._rows:
+            shown = [min(self.row_of(self._current_page), len(self._rows) - 1)]
+        visible = set()
+        self._row_tops = [0] * len(self._rows)
+        y = MARGIN
+        mid = cw / 2
+        for r in shown:
+            row = self._rows[r]
+            h = max(self.widgets[i].height() for i in row)
+            self._row_tops[r] = y
+            if two:
+                if len(row) == 2:
+                    a, b = self.widgets[row[0]], self.widgets[row[1]]
+                    a.move(int(mid - PAGE_GAP / 2 - a.width()), y)
+                    b.move(int(mid + PAGE_GAP / 2), y)
+                else:  # the cover sits on the right; a last odd page on the left
+                    w = self.widgets[row[0]]
+                    right = self.layout_mode == "two_cover" and row[0] == 0
+                    w.move(int(mid + PAGE_GAP / 2) if right else int(mid - PAGE_GAP / 2 - w.width()), y)
+            else:
+                w = self.widgets[row[0]]
+                w.move(int((cw - w.width()) / 2), y)
+            visible.update(row)
+            y += h + PAGE_GAP
+        for i, w in enumerate(self.widgets):
+            w.setVisible(i in visible)
+        self.container.resize(int(cw), int(max(y - PAGE_GAP + MARGIN, 10)))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.widgets:
+            self._relayout()
 
     # ---------------------------------------------------------------- render
     def pixmap_for(self, i):
@@ -456,16 +542,22 @@ class DocumentView(QScrollArea):
     def fit_width(self):
         if not self.infos:
             return
-        sb = self.verticalScrollBar().sizeHint().width()
-        avail = self.viewport().width() - 2 * 24 - (0 if self.verticalScrollBar().isVisible() else sb) - 4
-        self.set_zoom(avail / self.infos[self.current_page()][0])
+        avail = self.viewport().width() - 2 * MARGIN - 4
+        row = self.rows()[self.row_of(self.current_page())] if self._rows else [self.current_page()]
+        if self.layout_mode in ("two", "two_cover"):
+            widest = max(info[0] for info in self.infos)
+            self.set_zoom((avail - PAGE_GAP) / (2 * widest))
+        else:
+            self.set_zoom(avail / self.infos[row[0]][0])
 
     def fit_page(self):
         if not self.infos:
             return
-        info = self.infos[self.current_page()]
-        zw = (self.viewport().width() - 60) / info[0]
-        zh = (self.viewport().height() - 40) / info[1]
+        row = self.rows()[self.row_of(self.current_page())] if self._rows else [self.current_page()]
+        width = sum(self.infos[i][0] for i in row)
+        height = max(self.infos[i][1] for i in row)
+        zw = (self.viewport().width() - 2 * MARGIN - PAGE_GAP * (len(row) - 1) - 4) / width
+        zh = (self.viewport().height() - 2 * MARGIN) / height
         self.set_zoom(min(zw, zh))
         self.go_to_page(self.current_page())
 
@@ -475,7 +567,29 @@ class DocumentView(QScrollArea):
             self.set_zoom(self.zoom * step)
             e.accept()
             return
+        if self.layout_mode == "single" and self.widgets:
+            bar = self.verticalScrollBar()
+            dy = e.angleDelta().y()
+            at_end = (dy < 0 and bar.value() >= bar.maximum()) or (dy > 0 and bar.value() <= bar.minimum())
+            if at_end:
+                self._wheel_accum += dy
+                if abs(self._wheel_accum) >= 120:  # one notch at the edge turns the page
+                    step = -1 if self._wheel_accum > 0 else 1
+                    self._wheel_accum = 0
+                    self.step_row(step, from_bottom=step < 0)
+                e.accept()
+                return
+            self._wheel_accum = 0
         super().wheelEvent(e)
+
+    def step_row(self, delta, from_bottom=False):
+        """Next/previous page (or pair of pages in two-page layouts)."""
+        if not self._rows:
+            return
+        r = max(0, min(len(self._rows) - 1, self.row_of(self.current_page()) + delta))
+        self.go_to_page(self._rows[r][0])
+        if from_bottom and self.layout_mode == "single":
+            self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
 
     # ---------------------------------------------------------- navigation
     def current_page(self):
@@ -484,14 +598,17 @@ class DocumentView(QScrollArea):
     def _on_scroll(self, _v=None):
         if not self.widgets:
             return
+        if self.layout_mode == "single" or not self._rows:
+            return  # one row on screen; the current page only changes by turning pages
         mid = self.verticalScrollBar().value() + self.viewport().height() / 3
-        lo, hi = 0, len(self.widgets) - 1
+        lo, hi = 0, len(self._rows) - 1
         while lo < hi:
             m = (lo + hi + 1) // 2
-            if self.widgets[m].y() <= mid:
+            if self._row_tops[m] <= mid:
                 lo = m
             else:
                 hi = m - 1
+        lo = self._rows[lo][0]
         if lo != self._current_page:
             self._current_page = lo
             self.page_changed.emit(lo)
@@ -500,18 +617,27 @@ class DocumentView(QScrollArea):
         if not self.widgets:
             return
         i = max(0, min(i, len(self.widgets) - 1))
-        self.layout_.activate()
-        self.verticalScrollBar().setValue(self.widgets[i].y() - 10)
-        self._center_h(i)
         self._current_page = i
+        if self.layout_mode == "single":
+            self._relayout()  # show this page's row
+            self.verticalScrollBar().setValue(0)
+        else:
+            self.verticalScrollBar().setValue(self.widgets[i].y() - 10)
+        self._center_h(i)
         self.page_changed.emit(i)
 
     def _center_h(self, i):
-        """With mixed page widths, keep page i horizontally centred in the viewport."""
-        w = self.widgets[i]
-        self.horizontalScrollBar().setValue(int(w.x() + w.width() / 2 - self.viewport().width() / 2))
+        """Keep page i's row horizontally centred in the viewport (matters when zoomed in)."""
+        if self.layout_mode in ("two", "two_cover"):
+            centre = self.container.width() / 2
+        else:
+            w = self.widgets[i]
+            centre = w.x() + w.width() / 2
+        self.horizontalScrollBar().setValue(int(centre - self.viewport().width() / 2))
 
     def ensure_rect_visible(self, i, rect):
+        if self.layout_mode == "single" and self.row_of(i) != self.row_of(self.current_page()):
+            self.go_to_page(i)  # bring that page on screen first
         r = self.rect_to_widget(i, rect)
         w = self.widgets[i]
         self.ensureVisible(int(w.x() + r.center().x()), int(w.y() + r.center().y()), 80, 120)
@@ -1329,24 +1455,89 @@ class DocumentView(QScrollArea):
             self.set_tool("select")
             return
         if e.key() == Qt.Key_PageDown:
-            self.go_to_page(self.current_page() + 1)
+            self.step_row(1)
             return
         if e.key() == Qt.Key_PageUp:
-            self.go_to_page(self.current_page() - 1)
+            self.step_row(-1)
+            return
+        if e.key() == Qt.Key_Home and e.modifiers() & Qt.ControlModifier:
+            self.go_to_page(0)
+            return
+        if e.key() == Qt.Key_End and e.modifiers() & Qt.ControlModifier:
+            self.go_to_page(len(self.widgets) - 1)
             return
         super().keyPressEvent(e)
 
     # -------------------------------------------------------------- search
-    def search(self, text):
+    def _text_index(self, i):
+        """Page text as one string plus a bounding box per character (None for added spaces)."""
+        if i not in self._tindex:
+            chars, boxes = [], []
+            try:
+                raw = self.doc[i].get_text("rawdict", flags=fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE)
+            except Exception:
+                raw = {"blocks": []}
+            for b in raw.get("blocks", []):
+                for line in b.get("lines", []):
+                    for span in line.get("spans", []):
+                        for ch in span.get("chars", []):
+                            c = ch["c"]
+                            chars.append(" " if c in "\u00a0\t" else c)
+                            boxes.append(fitz.Rect(ch["bbox"]))
+                    chars.append("\n")  # line break: a phrase may continue on the next line
+                    boxes.append(None)
+            self._tindex[i] = ("".join(chars), boxes)
+        return self._tindex[i]
+
+    @staticmethod
+    def search_pattern(text, case=False, whole=False):
+        parts = [re.escape(p) for p in text.split()]
+        if not parts:
+            return None
+        pat = r"\s+".join(parts)
+        if whole:
+            pat = r"(?<!\w)" + pat + r"(?!\w)"
+        return re.compile(pat, 0 if case else re.IGNORECASE)
+
+    def search(self, text, case=False, whole=False):
+        """Find all matches. Match case / whole words are honoured; phrases may span lines."""
         self.search_hits = []
+        self.search_rects = []
+        self.search_context = []
         self.search_index = -1
-        if self.doc is None or not text:
+        pat = self.search_pattern(text, case, whole) if text else None
+        if self.doc is None or pat is None:
             for w in self.widgets:
                 w.update()
             return 0
+        first_word = text.split()[0]
         for i, page in enumerate(self.doc):
-            for r in page.search_for(text):
-                self.search_hits.append((i, r))
+            # quick case-insensitive pre-check in MuPDF, then the exact match on our text index
+            try:
+                if not page.search_for(first_word, quads=False):
+                    continue
+            except Exception:
+                pass
+            ptext, boxes = self._text_index(i)
+            for m in pat.finditer(ptext):
+                lines, cur = [], None
+                for k in range(m.start(), m.end()):
+                    bb = boxes[k]
+                    if bb is None:
+                        if cur is not None:
+                            lines.append(cur)
+                            cur = None
+                        continue
+                    cur = fitz.Rect(bb) if cur is None else cur | bb
+                if cur is not None:
+                    lines.append(cur)
+                if not lines:
+                    continue
+                self.search_hits.append((i, lines[0]))
+                self.search_rects.append(lines)
+                before = " ".join(ptext[max(0, m.start() - 40):m.start()].split())
+                after = " ".join(ptext[m.end():m.end() + 40].split())
+                self.search_context.append((before, " ".join(m.group(0).split()), after))
         if self.search_hits:
             start = self.current_page()
             self.search_index = next((k for k, h in enumerate(self.search_hits) if h[0] >= start), 0)
@@ -1376,7 +1567,9 @@ class DocumentView(QScrollArea):
                 if pi != i:
                     continue
                 cur = k == self.search_index
-                p.fillRect(self.rect_to_widget(i, r), QColor(249, 115, 22, 120) if cur else QColor(250, 204, 21, 90))
+                col = QColor(249, 115, 22, 120) if cur else QColor(250, 204, 21, 90)
+                for rr in (self.search_rects[k] if k < len(self.search_rects) else [r]):
+                    p.fillRect(self.rect_to_widget(i, rr), col)
         # text selection
         if self.text_sel and self.text_sel[0] == i:
             for r in self.selected_line_rects():
